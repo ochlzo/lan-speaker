@@ -16,17 +16,52 @@ Windows 11 System Audio (WASAPI Loopback)
 
 ## Run on Windows 11
 
-```powershell
-dotnet run --project src/LanSpeaker.App
-```
+### 1. Install the prerequisites
 
-Or build a Release binary:
+Open PowerShell and run the commands below to install Git and the .NET 10 SDK. Skip any tool you already have.
 
 ```powershell
-dotnet build LanSpeaker.slnx -c Release
+winget install --id Git.Git --exact --source winget
+winget install --id Microsoft.DotNet.SDK.10 --exact --source winget
 ```
 
-The app starts in your **Windows system tray**. The tray icon shows the current state.
+If `winget` is unavailable, use the [Git for Windows installer](https://git-scm.com/install/windows) and the [.NET 10 SDK installer](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). The SDK includes the desktop runtime.
+
+Close and reopen PowerShell, then check that Git reports a version and the SDK list includes a `10.0.x` entry.
+
+```powershell
+git --version
+dotnet --list-sdks
+```
+
+### 2. Clone the repository
+
+Open PowerShell in the folder where you want to keep the project. Run these commands once to download the source and enter the project folder.
+
+```powershell
+git clone https://github.com/ochlzo/lan-speaker.git
+Set-Location .\lan-speaker
+```
+
+### 3. Publish the app
+
+If the app is already running, right-click its tray icon and choose **Quit** first.
+
+Run this command from the `lan-speaker` folder to restore the NuGet packages and publish the app to the `publish` folder.
+
+```powershell
+dotnet publish src/LanSpeaker.App -c Release -o publish
+```
+
+### 4. Launch the app
+
+Open the `publish` folder in File Explorer and double-click **LanSpeaker.exe**, or run this command from the same PowerShell window.
+
+```powershell
+Start-Process .\publish\LanSpeaker.exe
+```
+
+Look for the purple computer icon in the **Windows system tray** next to the clock. If it's hidden, click the **up arrow** to show more icons. The symbol beside the computer shows the current state.
 
 | Streaming | Starting | Paused | Error |
 | :---: | :---: | :---: | :---: |
@@ -36,6 +71,8 @@ The app starts in your **Windows system tray**. The tray icon shows the current 
 - **Left-click** the tray icon to start or pause streaming. If you haven't set a destination yet, the app asks for your phone's address.
 - **Right-click** to choose **Set Mobile Phone IP / Hostname**, switch between **Follow Windows Default** and a pinned playback device, or toggle **Start with Windows**.
 - Settings are saved at `%LocalAppData%\lan-speaker\config.json`.
+
+For development, you can also run the app directly from source with `dotnet run --project src/LanSpeaker.App`.
 
 ## Set up your mobile phone
 
