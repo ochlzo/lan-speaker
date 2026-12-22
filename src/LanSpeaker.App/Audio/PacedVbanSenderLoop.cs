@@ -14,8 +14,8 @@ internal sealed class PacedVbanSenderLoop : IDisposable
 {
     private const double NominalPacketIntervalMs = 1000.0 * VbanPacketizer.SamplesPerPacket / VbanPacketizer.SampleRate; // ~5.804988 ms
     private const double CatchUpPacketIntervalMs = NominalPacketIntervalMs * 0.97; // ~5.63 ms gentle drift trim
-    private const int PrebufferTargetFrames = 2; // ~11.6 ms initial cushion
-    private const int CatchUpQueueThreshold = 5; // Gently trim drift if >= 5 frames (~29 ms) queued
+    private const int PrebufferTargetFrames = 3; // ~17.4 ms cushion against ~10.7 ms WASAPI chunks
+    private const int CatchUpQueueThreshold = 6; // Gently trim drift if >= 6 frames (~34.8 ms) queued
     private const int MaxConsecutiveSendErrors = 50;
 
     [DllImport("winmm.dll")]

@@ -108,6 +108,11 @@ internal sealed class WasapiLoopbackPipeline : IDisposable
             {
                 _silenceKeepAlive.Play();
                 keepAliveStarted = true;
+
+                // Ensure Windows Volume Mixer has not persisted this app's audio session as muted,
+                // which would cause Windows Core Audio to flag loopback capture buffers as Silent.
+                _silenceKeepAlive.IsMuted = false;
+                _silenceKeepAlive.Volume = 1.0f;
             }
         }
         catch

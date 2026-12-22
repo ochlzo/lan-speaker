@@ -7,7 +7,7 @@ namespace LanSpeaker.Core;
 /// </summary>
 public sealed class PacedFrameRing
 {
-    public const int DefaultCapacity = 8; // ~46.4 ms hard cap at 5.805 ms/frame
+    public const int DefaultCapacity = 10; // ~58.0 ms hard cap at 5.805 ms/frame
 
     private readonly object _sync = new();
     private readonly float[][] _slots;

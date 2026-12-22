@@ -13,6 +13,8 @@ public sealed class UdpVbanSender : IDisposable
     // reporting as WSAECONNRESET (10054) on UDP sockets when the iPhone receiver is closed/asleep.
     private const IOControlCode SioUdpConnReset = (IOControlCode)(-1744830452);
     private static readonly byte[] DisableConnResetOption = [0, 0, 0, 0];
+    // DSCP Expedited Forwarding (EF = 46 -> TOS 0xB8) hints Wi-Fi WMM Voice priority for low-jitter audio.
+    private const int DscpExpeditedForwardingTos = 0xB8;
 
     private readonly object _sync = new();
     private Socket? _socket;
@@ -58,6 +60,15 @@ public sealed class UdpVbanSender : IDisposable
         {
             // Keep send buffer modest so stale packets never pile up into multi-second latency.
             newSocket.SendBufferSize = 65_536;
+
+            try
+            {
+                newSocket.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.TypeOfService, DscpExpeditedForwardingTos);
+            }
+            catch
+            {
+                // Best-effort QoS hint; some platforms/policies ignore TOS.
+            }
 
             if (OperatingSystem.IsWindows())
             {
