@@ -1,0 +1,37 @@
+# lan-speaker
+
+Windows 11 system-tray utility (`C# / .NET 10`) that captures all Windows system audio via WASAPI loopback and streams it over local Wi-Fi with near-zero latency to an iPhone 11 running free **VBAN Receptor Lite**.
+
+## Context pointers
+
+- **Domain terms** — read [GLOSSARY.md](GLOSSARY.md) before introducing or renaming domain concepts, UI labels, or config keys.
+- **Protocol & iOS client choice** — read [docs/adr/0001-stream-vban-udp-to-free-ios-receiver.md](docs/adr/0001-stream-vban-udp-to-free-ios-receiver.md) before changing the wire format, sample rate/channels/stream name, unicast transport, or iOS receiver strategy (including any Phase 2 Swift receiver).
+- **Windows stack choice** — read [docs/adr/0002-choose-csharp-dotnet-for-windows-sender.md](docs/adr/0002-choose-csharp-dotnet-for-windows-sender.md) before changing the language/runtime, audio capture library, or tray UI framework.
+
+## Phase 1 scope and invariants
+
+- **One-way system audio:** Capture all Windows playback audio (Windows → iPhone only; no microphone return path).
+- **VBAN Receptor Lite wire contract:**
+  - Transport: **Unicast UDP** to port `6980` targeting the saved iPhone IPv4 address or `.local` mDNS hostname (avoid Wi-Fi broadcast/multicast).
+  - Header (28 bytes): ASCII `"VBAN"`, `format_SR = 0x10` (`44,100 Hz`, `VBAN_SRList[16]` with `VBAN_PROTOCOL_AUDIO = 0x00`), `format_nbs = 0xFF` (`256` samples/packet, ~5.8 ms), `format_nbc = 0x01` (stereo), `format_bit = 0x01` (`VBAN_DATATYPE_INT16`, `VBAN_CODEC_PCM`), stream name `"Stream1"` (16-byte null-padded ASCII), little-endian `uint32` `nuFrame` counter.
+  - Payload: `1,024` bytes of interleaved 16-bit signed little-endian stereo PCM → **`1,052` bytes/packet**.
+- **Windows capture gotchas:**
+  - Resample WASAPI loopback input (commonly 48 kHz float32) to **44.1 kHz, 16-bit stereo PCM**.
+  - Handle WASAPI loopback silence (Windows stops invoking capture callbacks when no app plays audio) so resuming playback does not click or stall the receiver.
+  - Support `Follow Default` (tracks Windows default playback device changes) and `Pinned Device` (e.g., `Speakers (Realtek(R) Audio)`).
+- **Hot-path allocations:** Reuse packet buffers in the audio send loop to keep GC pauses off the streaming path.
+- **Minimal tray UX:** System-tray icon (`Streaming` / `Paused` / `Error`), left-click Start/Pause toggle, right-click menu (`Start/Pause`, `Set iPhone IP / Hostname`, `Audio Source`, `Start with Windows`, `Quit`).
+
+## Planned module boundaries
+
+Keep each responsibility owned in one place:
+
+1. **`AudioCapture`** — WASAPI loopback, default-device switching, resampling to 44.1 kHz 16-bit stereo, and silence handling; emits fixed 256-sample PCM frames.
+2. **`VbanPacketizer`** — Pure 28-byte VBAN header + 1,024-byte PCM frame packing and `nuFrame` increment; unit-testable with no audio hardware or network.
+3. **`UdpAudioSender`** — Resolves IPv4 or `.local` mDNS hostname and sends unicast UDP packets to port `6980`, surfacing errors cleanly.
+4. **`TrayApp` + `AppConfig`** — Persisted target, audio source mode, and startup setting; owns the `Streaming | Paused | Error` state machine and tray shell.
+
+## Repository status & commands
+
+- Currently a **design skeleton only** (no `.sln`/`.csproj` scaffolded yet).
+- Run `git` and `dotnet` commands inside `c:\Projects\side-projects\lan-speaker\`.
