@@ -56,8 +56,6 @@ If your router blocks traffic between devices or the audio keeps cutting out, tr
 2. On your phone, join the hotspot using the network name and password shown on the laptop.
 3. Reopen the **VBAN Receptor Lite** menu and check the phone's **new IPv4 address**. Right-click the Windows tray icon, choose **Set Mobile Phone IP / Hostname**, enter that address, and select **Save**.
 
-On a Mac, the equivalent feature is [Internet Sharing](https://support.apple.com/guide/mac-help/mchlp1540/mac) under **System Settings → General → Sharing**. For example, a Mac can share Ethernet over Wi-Fi. If you use the Mac as the hotspot, connect both the Windows PC and phone to it, then repeat step 3. The lan-speaker sender runs on Windows only.
-
 ## Run Tests
 
 ```powershell
