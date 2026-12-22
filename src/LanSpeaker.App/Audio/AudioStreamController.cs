@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Sockets;
 using LanSpeaker.Core;
 using NAudio.CoreAudioApi;
 
@@ -11,8 +10,6 @@ namespace LanSpeaker.App.Audio;
 /// </summary>
 internal sealed class AudioStreamController : IDisposable
 {
-    private const int MaxConsecutiveSendErrors = 50;
-
     private readonly SemaphoreSlim _transitionGate = new(1, 1);
     private readonly CancellationTokenSource _shutdownCts = new();
     private readonly object _startCancelLock = new();
@@ -20,7 +17,6 @@ internal sealed class AudioStreamController : IDisposable
     private readonly AudioDeviceService _deviceService;
     private readonly VbanPacketizer _packetizer = new();
     private readonly UdpVbanSender _udpSender = new();
-    private readonly byte[] _packetBuffer = new byte[VbanPacketizer.PacketSize];
 
     private enum StartCancelReason
     {
@@ -32,11 +28,11 @@ internal sealed class AudioStreamController : IDisposable
     private CancellationTokenSource? _activeStartCts;
     private StartCancelReason _activeStartCancelReason;
     private WasapiLoopbackPipeline? _pipeline;
+    private PacedVbanSenderLoop? _pacer;
     private volatile AppConfig _config;
     private volatile StreamingStatus _status;
     private bool _wantsStreaming;
     private long _sessionId;
-    private int _consecutiveSendErrors;
     private int _disposed;
 
     public AppConfig Config => _config;
@@ -289,6 +285,7 @@ internal sealed class AudioStreamController : IDisposable
 
         MMDevice? captureDevice = null;
         WasapiLoopbackPipeline? pipeline = null;
+        PacedVbanSenderLoop? pacer = null;
 
         try
         {
@@ -299,30 +296,42 @@ internal sealed class AudioStreamController : IDisposable
 
             long sessionId = Interlocked.Increment(ref _sessionId);
             _packetizer.ResetFrameCounter();
-            Interlocked.Exchange(ref _consecutiveSendErrors, 0);
 
+            pacer = new PacedVbanSenderLoop(
+                _packetizer,
+                _udpSender,
+                target.Port,
+                ex => OnPipelineFatalError(sessionId, ex, isDeviceError: false));
+
+            PacedVbanSenderLoop activePacer = pacer;
             pipeline = new WasapiLoopbackPipeline(
                 captureDevice,
-                frame => OnStereoFrameReady(sessionId, frame),
+                frame => activePacer.EnqueueFrame(frame),
                 ex => OnPipelineFatalError(sessionId, ex, isDeviceError: true));
             captureDevice = null; // Ownership transferred to pipeline.
 
             pipeline.Start();
+            pacer.Start();
+
             string activeDeviceName = pipeline.DeviceName;
             _pipeline = pipeline;
+            _pacer = pacer;
             pipeline = null; // Ownership transferred to _pipeline.
+            pacer = null;    // Ownership transferred to _pacer.
 
             SetStatus(StreamingStatus.Streaming($"{resolved.Address}:{resolved.Port}", activeDeviceName));
         }
         catch (OperationCanceledException) when (Volatile.Read(ref _disposed) != 0 || _shutdownCts.IsCancellationRequested)
         {
             pipeline?.Dispose();
+            pacer?.Dispose();
             captureDevice?.Dispose();
             StopLocked();
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             pipeline?.Dispose();
+            pacer?.Dispose();
             captureDevice?.Dispose();
             StopLocked();
 
@@ -343,6 +352,7 @@ internal sealed class AudioStreamController : IDisposable
         catch (OperationCanceledException)
         {
             pipeline?.Dispose();
+            pacer?.Dispose();
             captureDevice?.Dispose();
             _wantsStreaming = false;
             StopLocked();
@@ -352,6 +362,7 @@ internal sealed class AudioStreamController : IDisposable
         catch (Exception ex)
         {
             pipeline?.Dispose();
+            pacer?.Dispose();
             captureDevice?.Dispose();
             StopLocked();
             SetStatus(StreamingStatus.Error("Streaming error", ex.Message));
@@ -368,42 +379,6 @@ internal sealed class AudioStreamController : IDisposable
             }
 
             attemptCts.Dispose();
-        }
-    }
-
-    private void OnStereoFrameReady(long sessionId, ReadOnlySpan<float> interleavedStereoFrame)
-    {
-        if (Volatile.Read(ref _sessionId) != sessionId)
-        {
-            return;
-        }
-
-        try
-        {
-            int length = _packetizer.WritePacket(interleavedStereoFrame, _packetBuffer);
-            _udpSender.Send(_packetBuffer.AsSpan(0, length));
-            Interlocked.Exchange(ref _consecutiveSendErrors, 0);
-        }
-        catch (SocketException ex)
-        {
-            int count = Interlocked.Increment(ref _consecutiveSendErrors);
-            if (count == MaxConsecutiveSendErrors)
-            {
-                OnPipelineFatalError(
-                    sessionId,
-                    new InvalidOperationException(
-                        $"UDP send failed repeatedly ({ex.SocketErrorCode}). Check Wi-Fi or Windows Firewall for UDP port {_config.TargetPort}.",
-                        ex),
-                    isDeviceError: false);
-            }
-        }
-        catch (ObjectDisposedException)
-        {
-            // Expected during clean stop/restart.
-        }
-        catch (InvalidOperationException)
-        {
-            // Sender disconnected mid-shutdown.
         }
     }
 
@@ -554,8 +529,9 @@ internal sealed class AudioStreamController : IDisposable
         Interlocked.Increment(ref _sessionId);
         _pipeline?.Dispose();
         _pipeline = null;
+        _pacer?.Dispose();
+        _pacer = null;
         _udpSender.Disconnect();
-        Interlocked.Exchange(ref _consecutiveSendErrors, 0);
     }
 
     private void SetStatus(StreamingStatus next)

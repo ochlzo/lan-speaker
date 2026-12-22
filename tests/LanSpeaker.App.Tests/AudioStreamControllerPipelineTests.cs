@@ -381,4 +381,55 @@ public class AudioStreamControllerPipelineTests
         Assert.False(StartupManager.IsDotNetHost(@"C:\Apps\LanSpeaker.exe"));
         Assert.Equal(@"C:\Apps\LanSpeaker.exe", StartupManager.Unquote("\"C:\\Apps\\LanSpeaker.exe\""));
     }
+
+    [Fact]
+    public async Task PacedSender_EmitsSmoothVbanCadenceWithout15msPollingBurstStorms()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"lan-speaker-pace-{Guid.NewGuid():N}");
+        string configPath = Path.Combine(tempDir, "config.json");
+
+        try
+        {
+            using var receiver = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            int port = ((IPEndPoint)receiver.Client.LocalEndPoint!).Port;
+
+            var store = new AppConfigStore(configPath);
+            using var controller = new AudioStreamController(store);
+            await controller.UpdateTargetAsync(new TargetEndpoint("127.0.0.1", port));
+
+            var sw = Stopwatch.StartNew();
+            var gapsMs = new List<double>();
+            double? lastMs = null;
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            for (int i = 0; i < 60; i++)
+            {
+                UdpReceiveResult result = await receiver.ReceiveAsync(cts.Token);
+                Assert.Equal(VbanPacketizer.PacketSize, result.Buffer.Length);
+
+                double now = sw.Elapsed.TotalMilliseconds;
+                if (lastMs.HasValue)
+                {
+                    gapsMs.Add(now - lastMs.Value);
+                }
+
+                lastMs = now;
+            }
+
+            await controller.PauseAsync();
+
+            double avgGap = gapsMs.Average();
+            int largeGaps = gapsMs.Count(g => g > 15.0);
+
+            Assert.InRange(avgGap, 4.5, 7.5);
+            Assert.True(largeGaps <= 3, $"Expected <= 3 gaps > 15 ms across 59 intervals, observed {largeGaps} (max={gapsMs.Max():F2} ms).");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
 }

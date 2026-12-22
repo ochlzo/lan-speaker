@@ -18,6 +18,7 @@ Windows 11 system-tray utility (`C# / .NET 10`) that captures all Windows system
 - **Windows capture gotchas:**
   - Resample WASAPI loopback input (commonly 48 kHz float32) to **44.1 kHz, 16-bit stereo PCM**.
   - Handle WASAPI loopback silence (Windows stops invoking capture callbacks when no app plays audio) so resuming playback does not click or stall the receiver.
+  - Pace outgoing VBAN packets smoothly every **~5.8 ms** (`timeBeginPeriod(1)` + bounded ring buffer) so Windows' 15.6 ms polling bursts never trigger `Overload`/`Underrun` on VBAN Receptor Lite.
   - Support `Follow Default` (tracks Windows default playback device changes) and `Pinned Device` (e.g., `Speakers (Realtek(R) Audio)`).
 - **Hot-path allocations:** Reuse packet buffers in the audio send loop to keep GC pauses off the streaming path.
 - **Minimal tray UX:** System-tray icon (`Streaming` / `Starting` / `Paused` / `Error`), left-click Start/Pause toggle, right-click menu (`Start/Pause`, `Set iPhone IP / Hostname`, `Audio Source`, `Start with Windows`, `Quit`).
@@ -26,8 +27,8 @@ Windows 11 system-tray utility (`C# / .NET 10`) that captures all Windows system
 
 Keep each responsibility owned in one place:
 
-1. **`WasapiLoopbackPipeline` + `AudioDeviceService` + `StereoNormalizingSampleProvider` + `AudioStreamController`** (`src/LanSpeaker.App/Audio/`) — WASAPI loopback capture, default-device switching, multi-channel stereo downmix, resampling to 44.1 kHz 16-bit stereo, silence keep-alive, and the `Streaming | Starting | Paused | Error` state machine.
-2. **`VbanPacketizer` + `StereoFrameChunker`** (`src/LanSpeaker.Core/`) — Pure 28-byte VBAN header + 1,024-byte PCM frame packing, fixed 256-sample frame chunking, and `nuFrame` increment; unit-testable with no audio hardware or network.
+1. **`WasapiLoopbackPipeline` + `PacedVbanSenderLoop` + `AudioDeviceService` + `StereoNormalizingSampleProvider` + `AudioStreamController`** (`src/LanSpeaker.App/Audio/`) — WASAPI loopback capture, default-device switching, multi-channel stereo downmix, resampling to 44.1 kHz 16-bit stereo, silence keep-alive, 5.8 ms paced transmission, and the `Streaming | Starting | Paused | Error` state machine.
+2. **`VbanPacketizer` + `StereoFrameChunker` + `PacedFrameRing`** (`src/LanSpeaker.Core/`) — Pure 28-byte VBAN header + 1,024-byte PCM frame packing, fixed 256-sample frame chunking, bounded frame ring, and `nuFrame` increment; unit-testable with no audio hardware or network.
 3. **`UdpVbanSender` + `TargetEndpoint`** (`src/LanSpeaker.Core/`) — Validates and resolves unicast IPv4 or `.local` mDNS hostnames and sends UDP packets to port `6980`, surfacing errors cleanly.
 4. **`TrayApplicationContext` + `TargetHostDialog` + `StartupManager` + `AppConfigStore`** (`src/LanSpeaker.App/Tray/`, `src/LanSpeaker.Core/`) — Persisted target, audio source mode, Windows startup entry, and system-tray shell.
 
