@@ -7,8 +7,8 @@ namespace LanSpeaker.App.Audio;
 
 /// <summary>
 /// Drains 256-sample stereo frames from a bounded PacedFrameRing and transmits 1,052-byte VBAN UDP
-/// packets at a smooth ~5.805 ms cadence using 1 ms Windows multimedia timer resolution, preventing
-/// burst-induced Overload/Underrun in VBAN Receptor Lite.
+/// packets at a smooth ~5.805 ms cadence using Windows high-resolution waitable timers and
+/// opted-out background timer throttling, preventing burst-induced Overload/Underrun in VBAN Receptor Lite.
 /// </summary>
 internal sealed class PacedVbanSenderLoop : IDisposable
 {
@@ -29,7 +29,7 @@ internal sealed class PacedVbanSenderLoop : IDisposable
     private readonly UdpVbanSender _udpSender;
     private readonly int _targetPort;
     private readonly Action<Exception> _onFatalError;
-    private readonly ManualResetEventSlim _stopSignal = new(initialState: false);
+    private readonly ManualResetEvent _stopEvent = new(initialState: false);
     private readonly Thread _workerThread;
 
     private readonly float[] _frameScratch = new float[VbanPacketizer.InterleavedFloatCount];
@@ -61,6 +61,7 @@ internal sealed class PacedVbanSenderLoop : IDisposable
     public void Start()
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        WindowsTimerPrecision.DisableBackgroundTimerThrottling();
         _workerThread.Start();
     }
 
@@ -76,18 +77,21 @@ internal sealed class PacedVbanSenderLoop : IDisposable
 
     private void RunLoop()
     {
+        WindowsTimerPrecision.DisableBackgroundTimerThrottling();
         bool timerPeriodRaised = timeBeginPeriod(1) == 0;
         int consecutiveSendErrors = 0;
 
         try
         {
+            using var waitTimer = new WindowsTimerPrecision.HighResolutionWaitTimer(_stopEvent);
+
             // Wait briefly for 2 frames (~11.6 ms) so the receiver starts with a smooth cushion.
             var warmup = Stopwatch.StartNew();
             while (Volatile.Read(ref _stopping) == 0 &&
                    _ring.Count < PrebufferTargetFrames &&
                    warmup.ElapsedMilliseconds < 150)
             {
-                if (_stopSignal.Wait(1))
+                if (waitTimer.WaitOrStop(1.0))
                 {
                     return;
                 }
@@ -143,10 +147,10 @@ internal sealed class PacedVbanSenderLoop : IDisposable
                 }
 
                 double remainingMs = nextSendTimeMs - nowMs;
-                if (remainingMs > 2.0)
+                if (remainingMs > 0.8)
                 {
-                    int sleepMs = (int)(remainingMs - 1.5);
-                    if (sleepMs > 0 && _stopSignal.Wait(sleepMs))
+                    // Sleep in kernel via high-res waitable timer up to ~0.4 ms before deadline (near-zero CPU).
+                    if (waitTimer.WaitOrStop(remainingMs - 0.4))
                     {
                         return;
                     }
@@ -154,7 +158,7 @@ internal sealed class PacedVbanSenderLoop : IDisposable
 
                 while (Volatile.Read(ref _stopping) == 0 && clock.Elapsed.TotalMilliseconds < nextSendTimeMs)
                 {
-                    Thread.SpinWait(40);
+                    Thread.SpinWait(20);
                 }
             }
         }
@@ -186,7 +190,7 @@ internal sealed class PacedVbanSenderLoop : IDisposable
         }
 
         Interlocked.Exchange(ref _stopping, 1);
-        _stopSignal.Set();
+        _stopEvent.Set();
 
         bool joined = true;
         if (_workerThread.IsAlive && Thread.CurrentThread != _workerThread)
@@ -197,7 +201,7 @@ internal sealed class PacedVbanSenderLoop : IDisposable
         _ring.Reset();
         if (joined)
         {
-            _stopSignal.Dispose();
+            _stopEvent.Dispose();
         }
     }
 }

@@ -19,6 +19,9 @@ internal static class Program
 
         try
         {
+            // Prevent Windows 11 from ignoring timeBeginPeriod(1) and throttling this windowless tray app.
+            WindowsTimerPrecision.DisableBackgroundTimerThrottling();
+
             ApplicationConfiguration.Initialize();
 
             var configStore = new AppConfigStore();
