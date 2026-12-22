@@ -1,14 +1,14 @@
 #:property TargetFramework=net10.0-windows
 #:property UseWindowsForms=true
 #:property PublishAot=false
-// Run from the repository root with dotnet run --file tools/Buddy/Buddy.cs
+// Run from the repository root with dotnet run --file tools/Icon/Icon.cs
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
 int[] sizes = [16, 20, 24, 28, 32, 40, 48, 64, 96, 128, 256];
-using var master = new Bitmap("tools/Buddy/Buddy.png");
-const string outputDirectory = "src/LanSpeaker.App/Assets/Buddy";
+using var master = new Bitmap("tools/Icon/Icon.png");
+const string outputDirectory = "src/LanSpeaker.App/Assets/Icon";
 var ink = Color.Black;
 var purple = Color.FromArgb(173, 99, 206);
 var cream = Color.FromArgb(254, 241, 211);
@@ -29,7 +29,7 @@ Bitmap Render(int size, string state)
     {
         // Sample the original at pixel centers, never a previously resized icon.
         for (int y = 0; y < size; y++)
-            for (int x = 0; x < (state == "Buddy" ? size : body); x++)
+            for (int x = 0; x < (state == "Icon" ? size : body); x++)
                 b.SetPixel(x, y, master.GetPixel((2*x+1)*150/size, (2*y+1)*150/size));
     }
     else
@@ -78,7 +78,7 @@ Bitmap Render(int size, string state)
         Rect(width-3*rim, buttonY, rim, rim, ink);
         Rect(width-5*rim, buttonY, rim, rim, ink);
 
-        if (state == "Buddy")
+        if (state == "Icon")
         {
             // Reserve a dark gap between the two mint wavefronts.
             string[] waves = size switch
@@ -120,7 +120,7 @@ Bitmap Render(int size, string state)
         }
     }
 
-    if (state != "Buddy")
+    if (state != "Icon")
     {
         var (symbol, color) = state switch
         {
@@ -192,7 +192,7 @@ static extern bool DestroyIcon(IntPtr handle);
 
 
 int count = 0;
-foreach (string state in new[] {"Buddy", "Starting", "Paused", "Error"})
+foreach (string state in new[] {"Icon", "Starting", "Paused", "Error"})
 {
     string file = Path.GetFullPath(Path.Combine(outputDirectory, state + ".ico"));
     File.WriteAllBytes(file, Ico(state));

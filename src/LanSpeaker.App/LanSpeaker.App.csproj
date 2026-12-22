@@ -10,12 +10,12 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="LanSpeaker.App.Tests" />
-    <EmbeddedResource Include="Assets\Buddy\*.ico" LogicalName="%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Assets\Icon\*.ico" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <ApplicationIcon>Assets\Buddy\Buddy.ico</ApplicationIcon>
+    <ApplicationIcon>Assets\Icon\Icon.ico</ApplicationIcon>
     <AssemblyName>LanSpeaker</AssemblyName>
     <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>

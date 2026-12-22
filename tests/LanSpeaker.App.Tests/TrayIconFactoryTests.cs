@@ -21,7 +21,7 @@ public class TrayIconFactoryTests
             using var bitmap = frame.ToBitmap();
             Assert.Equal(new Size(size, size), bitmap.Size);
 
-            // Buddy occupies the left 70% of each frame.
+            // The status indicator appears on the right side of the icon.
             var pixels = from x in Enumerable.Range(size * 7 / 10, size - size * 7 / 10)
                          from y in Enumerable.Range(0, size)
                          select bitmap.GetPixel(x, y);

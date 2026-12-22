@@ -8,7 +8,7 @@ internal static class TrayIconFactory
     {
         string resource = state switch
         {
-            StreamingState.Streaming => "Buddy.ico",
+            StreamingState.Streaming => "Icon.ico",
             StreamingState.Starting => "Starting.ico",
             StreamingState.Paused => "Paused.ico",
             StreamingState.Error => "Error.ico",
