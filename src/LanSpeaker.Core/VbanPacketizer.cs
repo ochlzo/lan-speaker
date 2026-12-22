@@ -26,6 +26,7 @@ public sealed class VbanPacketizer
     public const byte FormatChannelsStereo = 0x01; // 2 - 1
     public const byte FormatDataTypeInt16Pcm = 0x01; // VBAN_DATATYPE_INT16 | VBAN_CODEC_PCM
 
+    // Single-threaded ownership: WritePacket and ResetFrameCounter are called from the capture/controller path.
     private readonly byte[] _staticHeaderPrefix = new byte[24];
     private uint _frameCounter;
 
@@ -113,7 +114,6 @@ public sealed class VbanPacketizer
         }
 
         float clamped = Math.Clamp(sample, -1.0f, 1.0f);
-        float scaled = MathF.Round(clamped * 32767f);
-        return (short)Math.Clamp(scaled, short.MinValue, short.MaxValue);
+        return (short)MathF.Round(clamped * 32767f);
     }
 }

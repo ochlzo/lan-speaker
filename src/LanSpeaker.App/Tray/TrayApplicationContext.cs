@@ -6,6 +6,7 @@ namespace LanSpeaker.App.Tray;
 /// <summary>
 /// Owns the Windows system-tray icon, context menu, and user interactions,
 /// delegating all audio and networking state to AudioStreamController.
+/// Caller (<see cref="Program"/>) owns the controller lifetime.
 /// </summary>
 internal sealed class TrayApplicationContext : ApplicationContext
 {
@@ -23,13 +24,22 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _quitItem;
 
     private readonly Dictionary<StreamingState, Icon> _icons;
-    private bool _dialogOpen;
-    private bool _disposed;
+    private TargetHostDialog? _activeDialog;
+    private bool _modalOpen;
+    private int _disposed;
 
     public TrayApplicationContext(AudioStreamController controller)
     {
         _controller = controller ?? throw new ArgumentNullException(nameof(controller));
-        _uiContext = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+
+        // Install a single WindowsFormsSynchronizationContext explicitly so _uiContext and
+        // WinForms controls/async continuations all share the same UI context.
+        if (SynchronizationContext.Current is null)
+        {
+            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        }
+
+        _uiContext = SynchronizationContext.Current!;
 
         _icons = new Dictionary<StreamingState, Icon>
         {
@@ -52,7 +62,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _quitItem = new ToolStripMenuItem("Quit", null, (_, _) => ExitThread());
 
         _menu = new ContextMenuStrip();
-        _menu.Opening += (_, _) => RebuildAudioSourceMenu();
+        _menu.Opening += OnMenuOpening;
         _menu.Items.AddRange(
         [
             _statusItem,
@@ -78,28 +88,72 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _controller.StatusChanged += OnStatusChanged;
         ApplyStatus(_controller.Status);
 
-        RunUiAsync(InitializeAsync);
+        // Defer startup initialization (and any first-run modal prompt) until Application.Run()
+        // has entered the message loop so Quit/ExitThread always exits cleanly.
+        Application.Idle += OnFirstApplicationIdle;
+    }
+
+    private void OnFirstApplicationIdle(object? sender, EventArgs e)
+    {
+        Application.Idle -= OnFirstApplicationIdle;
+        if (Volatile.Read(ref _disposed) == 0)
+        {
+            RunUiAsync(InitializeAsync);
+        }
     }
 
     private async Task InitializeAsync()
     {
         await _controller.InitializeAsync();
 
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(_controller.Config.TargetHost))
         {
+            string tipText = string.IsNullOrWhiteSpace(_controller.InitialConfigWarning)
+                ? "Enter your iPhone's IP from VBAN Receptor Lite to start streaming."
+                : _controller.InitialConfigWarning;
+
             _notifyIcon.ShowBalloonTip(
                 4000,
                 "lan-speaker",
-                "Enter your iPhone's IP from VBAN Receptor Lite to start streaming.",
-                ToolTipIcon.Info);
+                tipText,
+                string.IsNullOrWhiteSpace(_controller.InitialConfigWarning) ? ToolTipIcon.Info : ToolTipIcon.Warning);
 
             await PromptForTargetAsync();
         }
     }
 
+    private void OnMenuOpening(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            e.Cancel = true;
+            return;
+        }
+
+        _startupItem.Checked = StartupManager.IsEnabled();
+        SetMenuActionsEnabled(!_modalOpen);
+        RebuildAudioSourceMenu();
+    }
+
     private void OnNotifyIconMouseUp(object? sender, MouseEventArgs e)
     {
-        if (e.Button != MouseButtons.Left)
+        if (e.Button != MouseButtons.Left || Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        if (_activeDialog is { IsDisposed: false })
+        {
+            _activeDialog.Activate();
+            return;
+        }
+
+        if (_modalOpen)
         {
             return;
         }
@@ -110,20 +164,44 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
         else
         {
-            RunUiAsync(OnToggleClickedAsync);
+            RunUiAsync(() => _controller.ToggleAsync());
         }
     }
 
-    private Task OnToggleClickedAsync() => _controller.ToggleAsync();
+    private Task OnToggleClickedAsync()
+    {
+        if (_modalOpen || Volatile.Read(ref _disposed) != 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        return _controller.Status.State is StreamingState.Streaming or StreamingState.Starting
+            ? _controller.PauseAsync()
+            : _controller.StartAsync();
+    }
 
     private async Task PromptForTargetAsync()
     {
-        if (_dialogOpen || _disposed)
+        if (Volatile.Read(ref _disposed) != 0)
         {
             return;
         }
 
-        _dialogOpen = true;
+        if (_activeDialog is { IsDisposed: false })
+        {
+            _activeDialog.Activate();
+            return;
+        }
+
+        if (_modalOpen)
+        {
+            return;
+        }
+
+        _modalOpen = true;
+        SetMenuActionsEnabled(false);
+
+        TargetEndpoint? chosenEndpoint = null;
         try
         {
             string? current = _controller.Config.TryGetTargetEndpoint(out TargetEndpoint? ep, out _) && ep is not null
@@ -131,31 +209,49 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 : _controller.Config.TargetHost;
 
             using var dialog = new TargetHostDialog(current);
+            _activeDialog = dialog;
             if (dialog.ShowDialog() == DialogResult.OK && dialog.ResultEndpoint is not null)
             {
-                await _controller.UpdateTargetAsync(dialog.ResultEndpoint);
+                chosenEndpoint = dialog.ResultEndpoint;
             }
         }
         finally
         {
-            _dialogOpen = false;
+            _activeDialog = null;
+            _modalOpen = false;
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                SetMenuActionsEnabled(true);
+            }
+        }
+
+        if (chosenEndpoint is not null && Volatile.Read(ref _disposed) == 0)
+        {
+            await _controller.UpdateTargetAsync(chosenEndpoint);
         }
     }
 
     private void RebuildAudioSourceMenu()
     {
-        _audioSourceMenu.DropDownItems.Clear();
+        DisposeDropDownItems(_audioSourceMenu.DropDownItems);
 
         AppConfig cfg = _controller.Config;
         var followDefaultItem = new ToolStripMenuItem("Follow Windows Default")
         {
-            Checked = cfg.AudioSourceMode == AudioSourceMode.FollowDefault
+            Checked = cfg.AudioSourceMode == AudioSourceMode.FollowDefault,
+            Enabled = !_modalOpen
         };
         followDefaultItem.Click += (_, _) =>
-            RunUiAsync(() => _controller.UpdateAudioSourceAsync(AudioSourceMode.FollowDefault, null));
+        {
+            if (!_modalOpen && Volatile.Read(ref _disposed) == 0)
+            {
+                RunUiAsync(() => _controller.UpdateAudioSourceAsync(AudioSourceMode.FollowDefault, null));
+            }
+        };
         _audioSourceMenu.DropDownItems.Add(followDefaultItem);
 
         IReadOnlyList<AudioDeviceInfo> devices;
+        bool enumerationFailed = false;
         try
         {
             devices = _controller.ListActiveRenderDevices();
@@ -163,6 +259,14 @@ internal sealed class TrayApplicationContext : ApplicationContext
         catch
         {
             devices = Array.Empty<AudioDeviceInfo>();
+            enumerationFailed = true;
+        }
+
+        if (enumerationFailed)
+        {
+            _audioSourceMenu.DropDownItems.Add(new ToolStripSeparator());
+            _audioSourceMenu.DropDownItems.Add(new ToolStripMenuItem("Could not list audio devices") { Enabled = false });
+            return;
         }
 
         if (devices.Count == 0)
@@ -181,17 +285,41 @@ internal sealed class TrayApplicationContext : ApplicationContext
             bool isPinned = cfg.AudioSourceMode == AudioSourceMode.PinnedDevice
                 && string.Equals(cfg.PinnedDeviceId, device.Id, StringComparison.OrdinalIgnoreCase);
 
-            var item = new ToolStripMenuItem(label) { Checked = isPinned };
+            var item = new ToolStripMenuItem(label)
+            {
+                Checked = isPinned,
+                Enabled = !_modalOpen
+            };
             string capturedId = device.Id;
             item.Click += (_, _) =>
-                RunUiAsync(() => _controller.UpdateAudioSourceAsync(AudioSourceMode.PinnedDevice, capturedId));
+            {
+                if (!_modalOpen && Volatile.Read(ref _disposed) == 0)
+                {
+                    RunUiAsync(() => _controller.UpdateAudioSourceAsync(AudioSourceMode.PinnedDevice, capturedId));
+                }
+            };
 
             _audioSourceMenu.DropDownItems.Add(item);
         }
     }
 
+    private static void DisposeDropDownItems(ToolStripItemCollection items)
+    {
+        while (items.Count > 0)
+        {
+            ToolStripItem item = items[0];
+            items.RemoveAt(0);
+            item.Dispose();
+        }
+    }
+
     private void OnToggleStartupClicked(object? sender, EventArgs e)
     {
+        if (_modalOpen || Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
         try
         {
             bool next = !StartupManager.IsEnabled();
@@ -200,28 +328,56 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
         catch (Exception ex)
         {
-            MessageBox.Show(
-                $"Could not update Windows Startup setting:\n{ex.Message}",
-                "lan-speaker",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
+            _modalOpen = true;
+            SetMenuActionsEnabled(false);
+            try
+            {
+                MessageBox.Show(
+                    $"Could not update Windows Startup setting:\n{ex.Message}",
+                    "lan-speaker",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
+            finally
+            {
+                _modalOpen = false;
+                if (Volatile.Read(ref _disposed) == 0)
+                {
+                    SetMenuActionsEnabled(true);
+                }
+            }
         }
+    }
+
+    private void SetMenuActionsEnabled(bool enabled)
+    {
+        _toggleItem.Enabled = enabled;
+        _setTargetItem.Enabled = enabled;
+        _audioSourceMenu.Enabled = enabled;
+        _startupItem.Enabled = enabled;
     }
 
     private void OnStatusChanged(StreamingStatus status)
     {
-        if (_disposed)
+        if (Volatile.Read(ref _disposed) != 0)
         {
             return;
         }
 
-        _uiContext.Post(_ =>
+        try
         {
-            if (!_disposed)
+            _uiContext.Post(_ =>
             {
-                ApplyStatus(status);
-            }
-        }, null);
+                if (Volatile.Read(ref _disposed) == 0)
+                {
+                    ApplyStatus(status);
+                }
+            }, null);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        {
+            // Expected if shutdown tears down the synchronization context concurrently.
+        }
     }
 
     private void ApplyStatus(StreamingStatus status)
@@ -256,11 +412,22 @@ internal sealed class TrayApplicationContext : ApplicationContext
         };
     }
 
-    private static string TruncateTrayTooltip(string text)
+    internal static string TruncateTrayTooltip(string text)
     {
-        // WinForms NotifyIcon.Text throws ArgumentOutOfRangeException above 63 characters.
+        // Keep tray tooltip concise (modern .NET WinForms allows up to 127 chars; legacy limit was 63).
         const int maxLength = 63;
-        return text.Length <= maxLength ? text : string.Concat(text.AsSpan(0, maxLength - 1), "…");
+        if (text.Length <= maxLength)
+        {
+            return text;
+        }
+
+        int cut = maxLength - 1;
+        if (cut > 0 && char.IsHighSurrogate(text[cut - 1]))
+        {
+            cut--;
+        }
+
+        return string.Concat(text.AsSpan(0, cut), "…");
     }
 
     private void RunUiAsync(Func<Task> action)
@@ -276,9 +443,16 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
         catch (Exception ex)
         {
-            if (!_disposed)
+            // Never desync tray icon/menu from AudioStreamController.Status; surface the error
+            // via balloon notification and re-sync the UI to the controller's authoritative state.
+            if (Volatile.Read(ref _disposed) == 0)
             {
-                ApplyStatus(StreamingStatus.Error($"Error: {ex.Message}", ex.Message));
+                _notifyIcon.ShowBalloonTip(
+                    4000,
+                    "lan-speaker",
+                    ex.Message,
+                    ToolTipIcon.Error);
+                ApplyStatus(_controller.Status);
             }
         }
     }
@@ -289,19 +463,46 @@ internal sealed class TrayApplicationContext : ApplicationContext
         base.ExitThreadCore();
     }
 
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            Cleanup();
+        }
+
+        base.Dispose(disposing);
+    }
+
     private void Cleanup()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        _disposed = true;
+        Application.Idle -= OnFirstApplicationIdle;
         _controller.StatusChanged -= OnStatusChanged;
+        _menu.Opening -= OnMenuOpening;
+        _notifyIcon.MouseUp -= OnNotifyIconMouseUp;
+
+        if (_activeDialog is { IsDisposed: false } openDialog)
+        {
+            try
+            {
+                openDialog.DialogResult = DialogResult.Cancel;
+                openDialog.Close();
+            }
+            catch
+            {
+                // Ignore if already closing.
+            }
+        }
+
+        DisposeDropDownItems(_audioSourceMenu.DropDownItems);
+
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();
         _menu.Dispose();
-        _controller.Dispose();
 
         foreach (Icon icon in _icons.Values)
         {

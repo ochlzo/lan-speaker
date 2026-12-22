@@ -17,12 +17,19 @@ internal static class Program
             return;
         }
 
-        ApplicationConfiguration.Initialize();
+        try
+        {
+            ApplicationConfiguration.Initialize();
 
-        var configStore = new AppConfigStore();
-        using var controller = new AudioStreamController(configStore);
-        using var trayContext = new TrayApplicationContext(controller);
+            var configStore = new AppConfigStore();
+            using var controller = new AudioStreamController(configStore);
+            using var trayContext = new TrayApplicationContext(controller);
 
-        Application.Run(trayContext);
+            Application.Run(trayContext);
+        }
+        finally
+        {
+            singleInstance.ReleaseMutex();
+        }
     }
 }

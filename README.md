@@ -24,7 +24,7 @@ Or build a Release binary:
 dotnet build LanSpeaker.slnx -c Release
 ```
 
-The app starts in your **Windows system tray** (green = streaming, gray = paused, red = error):
+The app starts in your **Windows system tray** (green = streaming, amber = connecting, gray = paused, red = error):
 - **Left-click** the tray icon to toggle **Start / Pause** (or set your iPhone IP on first launch).
 - **Right-click** to set your iPhone IP / `.local` hostname, switch between **Follow Windows Default** or a pinned playback device, or toggle **Start with Windows**.
 - Settings are saved at `%LocalAppData%\lan-speaker\config.json`.

@@ -14,7 +14,7 @@ internal sealed class AudioDeviceService : IDisposable
     private readonly MMDeviceNotificationClient _notificationClient;
     private readonly object _debounceLock = new();
     private CancellationTokenSource? _debounceCts;
-    private bool _disposed;
+    private int _disposed;
 
     public event Action? DefaultRenderDeviceChanged;
 
@@ -26,7 +26,7 @@ internal sealed class AudioDeviceService : IDisposable
 
     public IReadOnlyList<AudioDeviceInfo> ListActiveRenderDevices()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
         string? defaultId = null;
         if (_enumerator.TryGetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia, out MMDevice? defaultDevice) &&
@@ -56,19 +56,27 @@ internal sealed class AudioDeviceService : IDisposable
 
     public MMDevice ResolveCaptureDevice(AudioSourceMode mode, string? pinnedDeviceId)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-        if (mode == AudioSourceMode.PinnedDevice && !string.IsNullOrWhiteSpace(pinnedDeviceId))
+        if (mode == AudioSourceMode.PinnedDevice)
         {
+            if (string.IsNullOrWhiteSpace(pinnedDeviceId))
+            {
+                throw new InvalidOperationException(
+                    "No pinned audio device is selected. Pick a device or switch to Follow Windows Default.");
+            }
+
+            MMDevice? pinned = null;
             try
             {
-                MMDevice pinned = _enumerator.GetDevice(pinnedDeviceId);
+                pinned = _enumerator.GetDevice(pinnedDeviceId);
                 if (pinned.State == DeviceState.Active)
                 {
-                    return pinned;
+                    MMDevice active = pinned;
+                    pinned = null;
+                    return active;
                 }
 
-                pinned.Dispose();
                 throw new InvalidOperationException(
                     "Your pinned audio device is not active right now. Pick another device or switch to Follow Windows Default.");
             }
@@ -81,6 +89,10 @@ internal sealed class AudioDeviceService : IDisposable
                 throw new InvalidOperationException(
                     "Could not open your pinned audio device. Pick another device or switch to Follow Windows Default.",
                     ex);
+            }
+            finally
+            {
+                pinned?.Dispose();
             }
         }
 
@@ -95,45 +107,52 @@ internal sealed class AudioDeviceService : IDisposable
 
     private void OnDefaultDeviceChanged(object? sender, DefaultDeviceChangedEventArgs e)
     {
-        if (_disposed || e.Flow != DataFlow.Render || e.Role != Role.Multimedia)
+        if (Volatile.Read(ref _disposed) != 0 || e.Flow != DataFlow.Render || e.Role != Role.Multimedia)
         {
             return;
         }
 
-        CancellationTokenSource cts;
+        CancellationToken token;
         lock (_debounceLock)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
             _debounceCts?.Cancel();
             _debounceCts?.Dispose();
             _debounceCts = new CancellationTokenSource();
-            cts = _debounceCts;
+            token = _debounceCts.Token;
         }
 
         _ = Task.Run(async () =>
         {
             try
             {
-                await Task.Delay(250, cts.Token).ConfigureAwait(false);
-                if (!_disposed)
+                await Task.Delay(250, token).ConfigureAwait(false);
+                if (Volatile.Read(ref _disposed) == 0 && !token.IsCancellationRequested)
                 {
                     DefaultRenderDeviceChanged?.Invoke();
                 }
             }
             catch (OperationCanceledException)
             {
-                // Superseded by a newer device change event.
+                // Superseded by a newer device change event or service disposal.
+            }
+            catch (ObjectDisposedException)
+            {
+                // Defensive guard during disposal.
             }
         });
     }
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
-
-        _disposed = true;
 
         lock (_debounceLock)
         {

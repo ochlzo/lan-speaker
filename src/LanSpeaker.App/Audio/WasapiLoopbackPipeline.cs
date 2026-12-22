@@ -23,14 +23,15 @@ internal sealed class WasapiLoopbackPipeline : IDisposable
     private readonly WasapiRecorder _recorder;
     private readonly WasapiPlayer? _silenceKeepAlive;
     private readonly BufferedWaveProvider _inputBuffer;
-    private readonly ISampleProvider _outputProvider;
+    private readonly ISampleProvider _stereoProvider;
+    private ISampleProvider _outputProvider;
     private readonly StereoFrameChunker _chunker = new(VbanPacketizer.InterleavedFloatCount);
     private readonly float[] _resampledScratch = new float[VbanPacketizer.InterleavedFloatCount * 4];
     private byte[] _captureScratch = Array.Empty<byte>();
     private readonly int _minInputBytes;
 
-    private volatile bool _stopping;
-    private bool _disposed;
+    private int _stopping;
+    private int _disposed;
 
     public string DeviceName { get; }
     public string DeviceId { get; }
@@ -44,53 +45,96 @@ internal sealed class WasapiLoopbackPipeline : IDisposable
         _onFrameReady = onFrameReady ?? throw new ArgumentNullException(nameof(onFrameReady));
         _onFatalError = onFatalError ?? throw new ArgumentNullException(nameof(onFatalError));
 
-        DeviceName = device.FriendlyName;
-        DeviceId = device.ID;
+        WasapiRecorder? recorder = null;
+        WasapiPlayer? silenceKeepAlive = null;
 
-        _recorder = new WasapiRecorderBuilder()
-            .WithDevice(device)
-            .WithSharedMode()
-            .WithLoopbackCapture()
-            .WithPollingSync()
-            .WithBufferLength(20)
-            .WithMmcssThreadPriority("Pro Audio")
-            .Build();
-
-        WaveFormat captureFormat = _recorder.WaveFormat;
-
-        _inputBuffer = new BufferedWaveProvider(captureFormat, TimeSpan.FromMilliseconds(200))
+        try
         {
-            ReadFully = false,
-            DiscardOnBufferOverflow = true
-        };
+            DeviceName = device.FriendlyName;
+            DeviceId = device.ID;
 
-        _minInputBytes = Math.Max(captureFormat.BlockAlign * MinInputFramesPerRead, captureFormat.BlockAlign);
+            recorder = new WasapiRecorderBuilder()
+                .WithDevice(device)
+                .WithSharedMode()
+                .WithLoopbackCapture()
+                .WithPollingSync()
+                .WithBufferLength(20)
+                .WithMmcssThreadPriority("Pro Audio")
+                .Build();
 
-        ISampleProvider stereoProvider = new StereoNormalizingSampleProvider(_inputBuffer.ToSampleProvider());
-        _outputProvider = stereoProvider.WaveFormat.SampleRate == VbanPacketizer.SampleRate
-            ? stereoProvider
-            : new WdlResamplingSampleProvider(stereoProvider, VbanPacketizer.SampleRate);
+            WaveFormat captureFormat = recorder.WaveFormat;
 
-        _silenceKeepAlive = TryCreateSilentKeepAlive(device, captureFormat);
+            _inputBuffer = new BufferedWaveProvider(captureFormat, TimeSpan.FromMilliseconds(200))
+            {
+                ReadFully = false,
+                DiscardOnBufferOverflow = true
+            };
 
-        _recorder.DataAvailable += OnDataAvailable;
-        _recorder.RecordingStopped += OnRecordingStopped;
+            _minInputBytes = Math.Max(captureFormat.BlockAlign * MinInputFramesPerRead, captureFormat.BlockAlign);
+
+            _stereoProvider = new StereoNormalizingSampleProvider(_inputBuffer.ToSampleProvider(), captureFormat);
+            _outputProvider = CreateOutputProvider(_stereoProvider);
+
+            silenceKeepAlive = TryCreateSilentKeepAlive(device, captureFormat);
+
+            recorder.DataAvailable += OnDataAvailable;
+            recorder.RecordingStopped += OnRecordingStopped;
+
+            _recorder = recorder;
+            _silenceKeepAlive = silenceKeepAlive;
+        }
+        catch
+        {
+            if (recorder is not null)
+            {
+                recorder.DataAvailable -= OnDataAvailable;
+                recorder.RecordingStopped -= OnRecordingStopped;
+                recorder.Dispose();
+            }
+
+            silenceKeepAlive?.Dispose();
+            throw;
+        }
     }
 
     public void Start()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
+        bool keepAliveStarted = false;
         try
         {
-            _silenceKeepAlive?.Play();
+            if (_silenceKeepAlive is not null)
+            {
+                _silenceKeepAlive.Play();
+                keepAliveStarted = true;
+            }
         }
         catch
         {
             // Keep-alive is best-effort; loopback capture still functions when audio plays.
         }
 
-        _recorder.StartRecording();
+        try
+        {
+            _recorder.StartRecording();
+        }
+        catch
+        {
+            if (keepAliveStarted)
+            {
+                try
+                {
+                    _silenceKeepAlive?.Stop();
+                }
+                catch
+                {
+                    // Best-effort stop if recording fails to start.
+                }
+            }
+
+            throw;
+        }
     }
 
     private void OnDataAvailable(
@@ -99,14 +143,14 @@ internal sealed class WasapiLoopbackPipeline : IDisposable
         long devicePosition,
         long qpcPosition)
     {
-        if (_stopping || buffer.IsEmpty)
+        if (Volatile.Read(ref _stopping) != 0 || buffer.IsEmpty)
         {
             return;
         }
 
         lock (_processLock)
         {
-            if (_stopping)
+            if (Volatile.Read(ref _stopping) != 0)
             {
                 return;
             }
@@ -118,6 +162,7 @@ internal sealed class WasapiLoopbackPipeline : IDisposable
                 {
                     _inputBuffer.ClearBuffer();
                     _chunker.Reset();
+                    _outputProvider = CreateOutputProvider(_stereoProvider);
                 }
 
                 if (_captureScratch.Length < buffer.Length)
@@ -136,7 +181,7 @@ internal sealed class WasapiLoopbackPipeline : IDisposable
 
                 _inputBuffer.AddSamples(_captureScratch, 0, buffer.Length);
 
-                while (!_stopping && _inputBuffer.BufferedBytes >= _minInputBytes)
+                while (Volatile.Read(ref _stopping) == 0 && _inputBuffer.BufferedBytes >= _minInputBytes)
                 {
                     int floatsRead = _outputProvider.Read(_resampledScratch.AsSpan());
                     if (floatsRead <= 0)
@@ -154,9 +199,8 @@ internal sealed class WasapiLoopbackPipeline : IDisposable
             }
             catch (Exception ex)
             {
-                if (!_stopping)
+                if (Interlocked.Exchange(ref _stopping, 1) == 0)
                 {
-                    _stopping = true;
                     _onFatalError(ex);
                 }
             }
@@ -165,18 +209,32 @@ internal sealed class WasapiLoopbackPipeline : IDisposable
 
     private void OnRecordingStopped(object? sender, StoppedEventArgs e)
     {
-        if (!_stopping && e.Exception is not null)
+        if (e.Exception is not null && Interlocked.Exchange(ref _stopping, 1) == 0)
         {
-            _stopping = true;
             _onFatalError(e.Exception);
         }
     }
 
+    internal static ISampleProvider CreateOutputProvider(ISampleProvider stereoProvider)
+    {
+        if (stereoProvider.WaveFormat.SampleRate == VbanPacketizer.SampleRate)
+        {
+            return stereoProvider;
+        }
+
+        return new WdlResamplingSampleProvider(stereoProvider, VbanPacketizer.SampleRate)
+        {
+            // Keep sinc filter continuity across short live capture callbacks instead of flushing with silence.
+            HoldBackOnShortReads = true
+        };
+    }
+
     private static WasapiPlayer? TryCreateSilentKeepAlive(MMDevice device, WaveFormat format)
     {
+        WasapiPlayer? silentPlayer = null;
         try
         {
-            var silentPlayer = new WasapiPlayerBuilder()
+            silentPlayer = new WasapiPlayerBuilder()
                 .WithDevice(device)
                 .WithSharedMode()
                 .WithEventSync()
@@ -184,23 +242,25 @@ internal sealed class WasapiLoopbackPipeline : IDisposable
                 .Build();
 
             silentPlayer.Init(new SilenceProvider(format));
-            return silentPlayer;
+            WasapiPlayer ready = silentPlayer;
+            silentPlayer = null;
+            return ready;
         }
         catch
         {
+            silentPlayer?.Dispose();
             return null;
         }
     }
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        _disposed = true;
-        _stopping = true;
+        Interlocked.Exchange(ref _stopping, 1);
 
         _recorder.DataAvailable -= OnDataAvailable;
         _recorder.RecordingStopped -= OnRecordingStopped;

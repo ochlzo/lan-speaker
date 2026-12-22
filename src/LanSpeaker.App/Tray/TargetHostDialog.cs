@@ -88,6 +88,5 @@ internal sealed class TargetHostDialog : Form
 
         ResultEndpoint = endpoint;
         DialogResult = DialogResult.OK;
-        Close();
     }
 }

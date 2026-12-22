@@ -10,7 +10,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\LanSpeaker.App\LanSpeaker.App.csproj" />
-    <ProjectReference Include="..\..\src\LanSpeaker.Core\LanSpeaker.Core.csproj" />
   </ItemGroup>
 
   <ItemGroup>

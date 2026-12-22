@@ -5,6 +5,7 @@ public delegate void StereoFrameHandler(ReadOnlySpan<float> interleavedStereoFra
 /// <summary>
 /// Accumulates arbitrary stereo float chunks and emits fixed 256-frame (512-float) slices
 /// with zero per-call heap allocations.
+/// Not re-entrant: callbacks must not invoke <see cref="Push"/> or <see cref="Reset"/> on the same instance.
 /// </summary>
 public sealed class StereoFrameChunker
 {

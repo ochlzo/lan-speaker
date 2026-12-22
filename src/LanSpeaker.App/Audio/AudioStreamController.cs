@@ -14,27 +14,34 @@ internal sealed class AudioStreamController : IDisposable
     private const int MaxConsecutiveSendErrors = 50;
 
     private readonly SemaphoreSlim _transitionGate = new(1, 1);
+    private readonly CancellationTokenSource _shutdownCts = new();
+    private readonly object _startCancelLock = new();
     private readonly AppConfigStore _configStore;
     private readonly AudioDeviceService _deviceService;
     private readonly VbanPacketizer _packetizer = new();
     private readonly UdpVbanSender _udpSender = new();
     private readonly byte[] _packetBuffer = new byte[VbanPacketizer.PacketSize];
 
+    private CancellationTokenSource? _activeStartCts;
     private WasapiLoopbackPipeline? _pipeline;
-    private AppConfig _config;
-    private StreamingStatus _status;
+    private volatile AppConfig _config;
+    private volatile StreamingStatus _status;
+    private bool _wantsStreaming;
+    private long _sessionId;
     private int _consecutiveSendErrors;
-    private bool _disposed;
+    private int _disposed;
 
     public AppConfig Config => _config;
     public StreamingStatus Status => _status;
+    public string? InitialConfigWarning { get; }
 
     public event Action<StreamingStatus>? StatusChanged;
 
     public AudioStreamController(AppConfigStore configStore)
     {
         _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
-        _config = _configStore.Load(out _);
+        _config = _configStore.Load(out string? loadWarning);
+        InitialConfigWarning = loadWarning;
         _status = StreamingStatus.Paused(GetTargetDisplay(_config));
 
         _deviceService = new AudioDeviceService();
@@ -46,22 +53,56 @@ internal sealed class AudioStreamController : IDisposable
 
     public async Task InitializeAsync()
     {
-        if (_config.AutoStartStreaming && _config.TryGetTargetEndpoint(out _, out _))
+        if (!await TryEnterGateAsync(CancellationToken.None).ConfigureAwait(false))
         {
-            await StartAsync().ConfigureAwait(false);
+            return;
         }
-        else
+
+        try
         {
-            SetStatus(StreamingStatus.Paused(GetTargetDisplay(_config)));
+            AppConfig cfg = _config;
+            if (!string.IsNullOrWhiteSpace(cfg.TargetHost) &&
+                !cfg.TryGetTargetEndpoint(out _, out string? validationError))
+            {
+                _wantsStreaming = false;
+                SetStatus(StreamingStatus.Error("Invalid iPhone target", validationError));
+                return;
+            }
+
+            if (cfg.AutoStartStreaming && cfg.TryGetTargetEndpoint(out _, out _))
+            {
+                _wantsStreaming = true;
+                await StartLockedAsync(CancellationToken.None).ConfigureAwait(false);
+                return;
+            }
+
+            _wantsStreaming = false;
+            if (!string.IsNullOrWhiteSpace(InitialConfigWarning))
+            {
+                SetStatus(StreamingStatus.Error("Config warning", InitialConfigWarning));
+            }
+            else
+            {
+                SetStatus(StreamingStatus.Paused(GetTargetDisplay(cfg)));
+            }
+        }
+        finally
+        {
+            _transitionGate.Release();
         }
     }
 
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
-        await _transitionGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (!await TryEnterGateAsync(cancellationToken).ConfigureAwait(false))
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            return;
+        }
+
         try
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
+            _wantsStreaming = true;
             await StartLockedAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -72,14 +113,16 @@ internal sealed class AudioStreamController : IDisposable
 
     public async Task PauseAsync()
     {
-        await _transitionGate.WaitAsync().ConfigureAwait(false);
+        CancelActiveStartAttempt();
+
+        if (!await TryEnterGateAsync(CancellationToken.None).ConfigureAwait(false))
+        {
+            return;
+        }
+
         try
         {
-            if (_disposed)
-            {
-                return;
-            }
-
+            _wantsStreaming = false;
             StopLocked();
             SetStatus(StreamingStatus.Paused(GetTargetDisplay(_config)));
         }
@@ -91,37 +134,65 @@ internal sealed class AudioStreamController : IDisposable
 
     public async Task ToggleAsync()
     {
-        if (_status.State is StreamingState.Streaming or StreamingState.Starting)
+        bool cancelledActiveStart = CancelActiveStartAttempt();
+
+        if (!await TryEnterGateAsync(CancellationToken.None).ConfigureAwait(false))
         {
-            await PauseAsync().ConfigureAwait(false);
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            return;
         }
-        else
+
+        try
         {
-            await StartAsync().ConfigureAwait(false);
+            if (cancelledActiveStart || _status.State is StreamingState.Streaming or StreamingState.Starting)
+            {
+                _wantsStreaming = false;
+                StopLocked();
+                SetStatus(StreamingStatus.Paused(GetTargetDisplay(_config)));
+            }
+            else
+            {
+                _wantsStreaming = true;
+                await StartLockedAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _transitionGate.Release();
         }
     }
 
     public async Task UpdateTargetAsync(TargetEndpoint target)
     {
         ArgumentNullException.ThrowIfNull(target);
+        CancelActiveStartAttempt();
 
-        await _transitionGate.WaitAsync().ConfigureAwait(false);
+        if (!await TryEnterGateAsync(CancellationToken.None).ConfigureAwait(false))
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            return;
+        }
+
         try
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-
-            _config = _config with
+            bool hadTarget = !string.IsNullOrWhiteSpace(_config.TargetHost);
+            AppConfig nextConfig = _config with
             {
                 TargetHost = target.Host,
                 TargetPort = target.Port
             };
-            _configStore.Save(_config);
 
-            bool shouldStart = _status.State is StreamingState.Streaming or StreamingState.Error
-                || _config.AutoStartStreaming;
+            // Persist before updating in-memory state so disk and memory stay consistent on I/O errors.
+            _configStore.Save(nextConfig);
+            _config = nextConfig;
+
+            bool shouldStart = _wantsStreaming
+                || _status.State is StreamingState.Streaming or StreamingState.Starting or StreamingState.Error
+                || (!hadTarget && nextConfig.AutoStartStreaming);
 
             if (shouldStart)
             {
+                _wantsStreaming = true;
                 await StartLockedAsync(CancellationToken.None).ConfigureAwait(false);
             }
             else
@@ -137,20 +208,29 @@ internal sealed class AudioStreamController : IDisposable
 
     public async Task UpdateAudioSourceAsync(AudioSourceMode mode, string? pinnedDeviceId)
     {
-        await _transitionGate.WaitAsync().ConfigureAwait(false);
+        CancelActiveStartAttempt();
+
+        if (!await TryEnterGateAsync(CancellationToken.None).ConfigureAwait(false))
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            return;
+        }
+
         try
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-
-            _config = _config with
+            AppConfig nextConfig = _config with
             {
                 AudioSourceMode = mode,
                 PinnedDeviceId = mode == AudioSourceMode.PinnedDevice ? pinnedDeviceId : null
             };
-            _configStore.Save(_config);
 
-            if (_status.State is StreamingState.Streaming or StreamingState.Error)
+            // Persist before updating in-memory state so disk and memory stay consistent on I/O errors.
+            _configStore.Save(nextConfig);
+            _config = nextConfig;
+
+            if (_wantsStreaming || _status.State is StreamingState.Streaming or StreamingState.Starting or StreamingState.Error)
             {
+                _wantsStreaming = true;
                 await StartLockedAsync(CancellationToken.None).ConfigureAwait(false);
             }
         }
@@ -164,12 +244,17 @@ internal sealed class AudioStreamController : IDisposable
     {
         StopLocked();
 
-        if (!_config.TryGetTargetEndpoint(out TargetEndpoint? target, out string? validationError) || target is null)
+        AppConfig cfg = _config;
+        if (!cfg.TryGetTargetEndpoint(out TargetEndpoint? target, out string? validationError) || target is null)
         {
-            SetStatus(StreamingStatus.Paused(null));
-            if (!string.IsNullOrWhiteSpace(validationError) && !string.IsNullOrWhiteSpace(_config.TargetHost))
+            _wantsStreaming = false;
+            if (!string.IsNullOrWhiteSpace(validationError) && !string.IsNullOrWhiteSpace(cfg.TargetHost))
             {
                 SetStatus(StreamingStatus.Error("Invalid iPhone target", validationError));
+            }
+            else
+            {
+                SetStatus(StreamingStatus.Paused(null));
             }
 
             return;
@@ -177,47 +262,117 @@ internal sealed class AudioStreamController : IDisposable
 
         SetStatus(StreamingStatus.Starting(target.DisplayText));
 
+        CancellationTokenSource attemptCts;
         try
         {
-            IPEndPoint resolved = await _udpSender.ConnectAsync(target, cancellationToken).ConfigureAwait(false);
-            MMDevice captureDevice = _deviceService.ResolveCaptureDevice(_config.AudioSourceMode, _config.PinnedDeviceId);
+            attemptCts = CancellationTokenSource.CreateLinkedTokenSource(_shutdownCts.Token, cancellationToken);
+        }
+        catch (ObjectDisposedException)
+        {
+            StopLocked();
+            return;
+        }
 
+        lock (_startCancelLock)
+        {
+            _activeStartCts = attemptCts;
+        }
+
+        MMDevice? captureDevice = null;
+        WasapiLoopbackPipeline? pipeline = null;
+
+        try
+        {
+            IPEndPoint resolved = await _udpSender.ConnectAsync(target, attemptCts.Token).ConfigureAwait(false);
+            attemptCts.Token.ThrowIfCancellationRequested();
+
+            captureDevice = _deviceService.ResolveCaptureDevice(cfg.AudioSourceMode, cfg.PinnedDeviceId);
+
+            long sessionId = Interlocked.Increment(ref _sessionId);
             _packetizer.ResetFrameCounter();
-            _consecutiveSendErrors = 0;
+            Interlocked.Exchange(ref _consecutiveSendErrors, 0);
 
-            var pipeline = new WasapiLoopbackPipeline(
+            pipeline = new WasapiLoopbackPipeline(
                 captureDevice,
-                OnStereoFrameReady,
-                OnPipelineFatalError);
+                frame => OnStereoFrameReady(sessionId, frame),
+                ex => OnPipelineFatalError(sessionId, ex, isDeviceError: true));
+            captureDevice = null; // Ownership transferred to pipeline.
 
             pipeline.Start();
             _pipeline = pipeline;
+            pipeline = null; // Ownership transferred to _pipeline.
 
-            SetStatus(StreamingStatus.Streaming($"{resolved.Address}:{resolved.Port}", pipeline.DeviceName));
+            SetStatus(StreamingStatus.Streaming($"{resolved.Address}:{resolved.Port}", _pipeline.DeviceName));
+        }
+        catch (OperationCanceledException) when (Volatile.Read(ref _disposed) != 0 || _shutdownCts.IsCancellationRequested)
+        {
+            pipeline?.Dispose();
+            captureDevice?.Dispose();
+            StopLocked();
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Cancelled internally by PauseAsync / ToggleAsync / config update.
+            pipeline?.Dispose();
+            captureDevice?.Dispose();
+            _wantsStreaming = false;
+            StopLocked();
+            SetStatus(StreamingStatus.Paused(GetTargetDisplay(_config)));
+        }
+        catch (OperationCanceledException)
+        {
+            pipeline?.Dispose();
+            captureDevice?.Dispose();
+            _wantsStreaming = false;
+            StopLocked();
+            SetStatus(StreamingStatus.Paused(GetTargetDisplay(_config)));
+            throw;
         }
         catch (Exception ex)
         {
+            pipeline?.Dispose();
+            captureDevice?.Dispose();
             StopLocked();
-            SetStatus(StreamingStatus.Error($"Error: {ex.Message}", ex.Message));
+            SetStatus(StreamingStatus.Error("Streaming error", ex.Message));
+        }
+        finally
+        {
+            lock (_startCancelLock)
+            {
+                if (ReferenceEquals(_activeStartCts, attemptCts))
+                {
+                    _activeStartCts = null;
+                }
+            }
+
+            attemptCts.Dispose();
         }
     }
 
-    private void OnStereoFrameReady(ReadOnlySpan<float> interleavedStereoFrame)
+    private void OnStereoFrameReady(long sessionId, ReadOnlySpan<float> interleavedStereoFrame)
     {
+        if (Volatile.Read(ref _sessionId) != sessionId)
+        {
+            return;
+        }
+
         try
         {
             int length = _packetizer.WritePacket(interleavedStereoFrame, _packetBuffer);
             _udpSender.Send(_packetBuffer.AsSpan(0, length));
-            _consecutiveSendErrors = 0;
+            Interlocked.Exchange(ref _consecutiveSendErrors, 0);
         }
         catch (SocketException ex)
         {
             int count = Interlocked.Increment(ref _consecutiveSendErrors);
-            if (count >= MaxConsecutiveSendErrors)
+            if (count == MaxConsecutiveSendErrors)
             {
-                OnPipelineFatalError(new InvalidOperationException(
-                    $"UDP send failed repeatedly ({ex.SocketErrorCode}). Check Wi-Fi or Windows Firewall for UDP port {_config.TargetPort}.",
-                    ex));
+                OnPipelineFatalError(
+                    sessionId,
+                    new InvalidOperationException(
+                        $"UDP send failed repeatedly ({ex.SocketErrorCode}). Check Wi-Fi or Windows Firewall for UDP port {_config.TargetPort}.",
+                        ex),
+                    isDeviceError: false);
             }
         }
         catch (ObjectDisposedException)
@@ -230,20 +385,38 @@ internal sealed class AudioStreamController : IDisposable
         }
     }
 
-    private void OnPipelineFatalError(Exception ex)
+    private void OnPipelineFatalError(long sessionId, Exception ex, bool isDeviceError)
     {
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _sessionId) != sessionId)
+        {
+            return;
+        }
+
         _ = Task.Run(async () =>
         {
-            await _transitionGate.WaitAsync().ConfigureAwait(false);
+            if (!await TryEnterGateAsync(CancellationToken.None).ConfigureAwait(false))
+            {
+                return;
+            }
+
             try
             {
-                if (_disposed)
+                if (Volatile.Read(ref _sessionId) != sessionId)
                 {
                     return;
                 }
 
+                // Keep _wantsStreaming true on audio device loss so FollowDefault recovers when
+                // Windows finishes switching to the next default playback device.
+                if (!isDeviceError)
+                {
+                    _wantsStreaming = false;
+                }
+
                 StopLocked();
-                SetStatus(StreamingStatus.Error($"Error: {ex.Message}", ex.Message));
+                SetStatus(StreamingStatus.Error(
+                    isDeviceError ? "Audio device error" : "Network send error",
+                    ex.Message));
             }
             finally
             {
@@ -254,14 +427,21 @@ internal sealed class AudioStreamController : IDisposable
 
     private void OnDefaultRenderDeviceChanged()
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
         _ = Task.Run(async () =>
         {
-            await _transitionGate.WaitAsync().ConfigureAwait(false);
+            if (!await TryEnterGateAsync(CancellationToken.None).ConfigureAwait(false))
+            {
+                return;
+            }
+
             try
             {
-                if (_disposed ||
-                    _config.AudioSourceMode != AudioSourceMode.FollowDefault ||
-                    _status.State != StreamingState.Streaming)
+                if (_config.AudioSourceMode != AudioSourceMode.FollowDefault || !_wantsStreaming)
                 {
                     return;
                 }
@@ -275,12 +455,74 @@ internal sealed class AudioStreamController : IDisposable
         });
     }
 
+    private async Task<bool> TryEnterGateAsync(CancellationToken cancellationToken)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                _shutdownCts.Token,
+                cancellationToken);
+            await _transitionGate.WaitAsync(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (Volatile.Read(ref _disposed) != 0 || _shutdownCts.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            try
+            {
+                _transitionGate.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Gate already disposed during shutdown.
+            }
+
+            return false;
+        }
+
+        return true;
+    }
+
+    private bool CancelActiveStartAttempt()
+    {
+        lock (_startCancelLock)
+        {
+            if (_activeStartCts is null || _activeStartCts.IsCancellationRequested)
+            {
+                return false;
+            }
+
+            try
+            {
+                _activeStartCts.Cancel();
+                return true;
+            }
+            catch (ObjectDisposedException)
+            {
+                return false;
+            }
+        }
+    }
+
     private void StopLocked()
     {
+        Interlocked.Increment(ref _sessionId);
         _pipeline?.Dispose();
         _pipeline = null;
         _udpSender.Disconnect();
-        _consecutiveSendErrors = 0;
+        Interlocked.Exchange(ref _consecutiveSendErrors, 0);
     }
 
     private void SetStatus(StreamingStatus next)
@@ -296,17 +538,28 @@ internal sealed class AudioStreamController : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        _disposed = true;
         _deviceService.DefaultRenderDeviceChanged -= OnDefaultRenderDeviceChanged;
+
+        try
+        {
+            _shutdownCts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Ignore.
+        }
+
+        CancelActiveStartAttempt();
 
         _transitionGate.Wait();
         try
         {
+            _wantsStreaming = false;
             StopLocked();
         }
         finally
@@ -316,6 +569,7 @@ internal sealed class AudioStreamController : IDisposable
 
         _udpSender.Dispose();
         _deviceService.Dispose();
+        _shutdownCts.Dispose();
         _transitionGate.Dispose();
     }
 }

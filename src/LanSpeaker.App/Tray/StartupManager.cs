@@ -14,9 +14,22 @@ internal static class StartupManager
     {
         try
         {
+            string? currentExe = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(currentExe) || IsDotNetHost(currentExe))
+            {
+                return false;
+            }
+
             using RegistryKey? key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
             string? value = key?.GetValue(ValueName) as string;
-            return !string.IsNullOrWhiteSpace(value);
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return false;
+            }
+
+            string registeredPath = Unquote(value.Trim());
+            return string.Equals(registeredPath, currentExe, StringComparison.OrdinalIgnoreCase)
+                && File.Exists(registeredPath);
         }
         catch
         {
@@ -26,12 +39,10 @@ internal static class StartupManager
 
     public static void SetEnabled(bool enabled)
     {
-        using RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true)
-            ?? throw new InvalidOperationException("Could not open Windows Startup registry key.");
-
         if (!enabled)
         {
-            key.DeleteValue(ValueName, throwOnMissingValue: false);
+            using RegistryKey? existingKey = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true);
+            existingKey?.DeleteValue(ValueName, throwOnMissingValue: false);
             return;
         }
 
@@ -41,6 +52,23 @@ internal static class StartupManager
             throw new InvalidOperationException("Could not determine the current application path.");
         }
 
+        if (IsDotNetHost(exePath))
+        {
+            throw new InvalidOperationException(
+                "Start with Windows requires running LanSpeaker.exe directly (not via dotnet.exe).");
+        }
+
+        using RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKeyPath, writable: true)
+            ?? throw new InvalidOperationException("Could not open or create Windows Startup registry key.");
+
         key.SetValue(ValueName, $"\"{exePath}\"", RegistryValueKind.String);
     }
+
+    internal static bool IsDotNetHost(string processPath) =>
+        string.Equals(Path.GetFileName(processPath), "dotnet.exe", StringComparison.OrdinalIgnoreCase);
+
+    internal static string Unquote(string value) =>
+        value.Length >= 2 && value[0] == '"' && value[^1] == '"'
+            ? value[1..^1]
+            : value;
 }

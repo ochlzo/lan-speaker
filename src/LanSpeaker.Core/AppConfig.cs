@@ -3,7 +3,6 @@ using System.Text.Json.Serialization;
 
 namespace LanSpeaker.Core;
 
-[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum AudioSourceMode
 {
     FollowDefault,
@@ -27,6 +26,13 @@ public sealed record AppConfig
             return false;
         }
 
+        if (TargetHost.Contains(':'))
+        {
+            endpoint = null;
+            error = "Saved targetHost must not include a port or ':'; configure targetPort separately.";
+            return false;
+        }
+
         return TargetEndpoint.TryParse(TargetHost, TargetPort, out endpoint, out error);
     }
 }
@@ -36,7 +42,8 @@ public sealed class AppConfigStore
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Converters = { new JsonStringEnumConverter(namingPolicy: null, allowIntegerValues: false) }
     };
 
     public string ConfigPath { get; }
@@ -73,11 +80,37 @@ public sealed class AppConfigStore
                 return new AppConfig();
             }
 
-            int sanitizedPort = parsed.TargetPort is >= 1 and <= 65535
-                ? parsed.TargetPort
-                : VbanPacketizer.DefaultPort;
+            List<string>? warnings = null;
 
-            return parsed with { TargetPort = sanitizedPort };
+            string sanitizedHost = parsed.TargetHost ?? string.Empty;
+
+            int sanitizedPort = parsed.TargetPort;
+            if (sanitizedPort is < 1 or > 65535)
+            {
+                warnings ??= [];
+                warnings.Add($"Saved port ({parsed.TargetPort}) was out of range; reset to {VbanPacketizer.DefaultPort}.");
+                sanitizedPort = VbanPacketizer.DefaultPort;
+            }
+
+            AudioSourceMode sanitizedMode = parsed.AudioSourceMode;
+            if (!Enum.IsDefined(sanitizedMode))
+            {
+                warnings ??= [];
+                warnings.Add($"Saved audioSourceMode ({parsed.AudioSourceMode}) was invalid; reset to {AudioSourceMode.FollowDefault}.");
+                sanitizedMode = AudioSourceMode.FollowDefault;
+            }
+
+            if (warnings is not null)
+            {
+                warning = string.Join(" ", warnings);
+            }
+
+            return parsed with
+            {
+                TargetHost = sanitizedHost,
+                TargetPort = sanitizedPort,
+                AudioSourceMode = sanitizedMode
+            };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
