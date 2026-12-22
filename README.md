@@ -1,4 +1,4 @@
-# lan-speaker
+# ![lan-speaker — Windows audio on your iPhone](docs/buddy-banner.png)
 
 Stream all Windows 11 system audio over local Wi-Fi to an iPhone 11 with near-zero latency — including when the iPhone screen is locked — at $0 cost.
 
@@ -27,7 +27,8 @@ dotnet build LanSpeaker.slnx -c Release
 The app starts in your **Windows system tray**. The symbol next to Buddy shows the current state.
 
 | Streaming | Starting | Paused | Error |
-| --- | --- | --- | --- |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/buddy-streaming.png" width="64" alt="Buddy streaming"> | <img src="docs/buddy-starting.png" width="64" alt="Buddy starting"> | <img src="docs/buddy-paused.png" width="64" alt="Buddy paused"> | <img src="docs/buddy-error.png" width="64" alt="Buddy reporting an error"> |
 | Mint sound waves | Amber dots | Gray pause bars | Red X |
 
 - **Left-click** the tray icon to toggle **Start / Pause** (or set your iPhone IP on first launch).
