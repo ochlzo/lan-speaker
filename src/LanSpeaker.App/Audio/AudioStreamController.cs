@@ -22,7 +22,15 @@ internal sealed class AudioStreamController : IDisposable
     private readonly UdpVbanSender _udpSender = new();
     private readonly byte[] _packetBuffer = new byte[VbanPacketizer.PacketSize];
 
+    private enum StartCancelReason
+    {
+        None,
+        UserPause,
+        Superseded
+    }
+
     private CancellationTokenSource? _activeStartCts;
+    private StartCancelReason _activeStartCancelReason;
     private WasapiLoopbackPipeline? _pipeline;
     private volatile AppConfig _config;
     private volatile StreamingStatus _status;
@@ -113,7 +121,7 @@ internal sealed class AudioStreamController : IDisposable
 
     public async Task PauseAsync()
     {
-        CancelActiveStartAttempt();
+        CancelActiveStartAttempt(StartCancelReason.UserPause);
 
         if (!await TryEnterGateAsync(CancellationToken.None).ConfigureAwait(false))
         {
@@ -134,7 +142,7 @@ internal sealed class AudioStreamController : IDisposable
 
     public async Task ToggleAsync()
     {
-        bool cancelledActiveStart = CancelActiveStartAttempt();
+        bool cancelledActiveStart = CancelActiveStartAttempt(StartCancelReason.UserPause);
 
         if (!await TryEnterGateAsync(CancellationToken.None).ConfigureAwait(false))
         {
@@ -165,7 +173,7 @@ internal sealed class AudioStreamController : IDisposable
     public async Task UpdateTargetAsync(TargetEndpoint target)
     {
         ArgumentNullException.ThrowIfNull(target);
-        CancelActiveStartAttempt();
+        CancelActiveStartAttempt(StartCancelReason.Superseded);
 
         if (!await TryEnterGateAsync(CancellationToken.None).ConfigureAwait(false))
         {
@@ -208,7 +216,7 @@ internal sealed class AudioStreamController : IDisposable
 
     public async Task UpdateAudioSourceAsync(AudioSourceMode mode, string? pinnedDeviceId)
     {
-        CancelActiveStartAttempt();
+        CancelActiveStartAttempt(StartCancelReason.Superseded);
 
         if (!await TryEnterGateAsync(CancellationToken.None).ConfigureAwait(false))
         {
@@ -276,6 +284,7 @@ internal sealed class AudioStreamController : IDisposable
         lock (_startCancelLock)
         {
             _activeStartCts = attemptCts;
+            _activeStartCancelReason = StartCancelReason.None;
         }
 
         MMDevice? captureDevice = null;
@@ -299,10 +308,11 @@ internal sealed class AudioStreamController : IDisposable
             captureDevice = null; // Ownership transferred to pipeline.
 
             pipeline.Start();
+            string activeDeviceName = pipeline.DeviceName;
             _pipeline = pipeline;
             pipeline = null; // Ownership transferred to _pipeline.
 
-            SetStatus(StreamingStatus.Streaming($"{resolved.Address}:{resolved.Port}", _pipeline.DeviceName));
+            SetStatus(StreamingStatus.Streaming($"{resolved.Address}:{resolved.Port}", activeDeviceName));
         }
         catch (OperationCanceledException) when (Volatile.Read(ref _disposed) != 0 || _shutdownCts.IsCancellationRequested)
         {
@@ -312,12 +322,23 @@ internal sealed class AudioStreamController : IDisposable
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            // Cancelled internally by PauseAsync / ToggleAsync / config update.
             pipeline?.Dispose();
             captureDevice?.Dispose();
-            _wantsStreaming = false;
             StopLocked();
-            SetStatus(StreamingStatus.Paused(GetTargetDisplay(_config)));
+
+            StartCancelReason reason;
+            lock (_startCancelLock)
+            {
+                reason = _activeStartCancelReason;
+            }
+
+            // Leave _wantsStreaming intact when superseded by UpdateTargetAsync / UpdateAudioSourceAsync
+            // so the incoming update connects immediately instead of dropping to Paused.
+            if (reason != StartCancelReason.Superseded)
+            {
+                _wantsStreaming = false;
+                SetStatus(StreamingStatus.Paused(GetTargetDisplay(_config)));
+            }
         }
         catch (OperationCanceledException)
         {
@@ -342,6 +363,7 @@ internal sealed class AudioStreamController : IDisposable
                 if (ReferenceEquals(_activeStartCts, attemptCts))
                 {
                     _activeStartCts = null;
+                    _activeStartCancelReason = StartCancelReason.None;
                 }
             }
 
@@ -495,15 +517,26 @@ internal sealed class AudioStreamController : IDisposable
         return true;
     }
 
-    private bool CancelActiveStartAttempt()
+    private bool CancelActiveStartAttempt(StartCancelReason reason)
     {
         lock (_startCancelLock)
         {
-            if (_activeStartCts is null || _activeStartCts.IsCancellationRequested)
+            if (_activeStartCts is null)
             {
                 return false;
             }
 
+            if (_activeStartCts.IsCancellationRequested)
+            {
+                if (reason == StartCancelReason.UserPause)
+                {
+                    _activeStartCancelReason = StartCancelReason.UserPause;
+                }
+
+                return false;
+            }
+
+            _activeStartCancelReason = reason;
             try
             {
                 _activeStartCts.Cancel();
@@ -554,7 +587,7 @@ internal sealed class AudioStreamController : IDisposable
             // Ignore.
         }
 
-        CancelActiveStartAttempt();
+        CancelActiveStartAttempt(StartCancelReason.UserPause);
 
         _transitionGate.Wait();
         try

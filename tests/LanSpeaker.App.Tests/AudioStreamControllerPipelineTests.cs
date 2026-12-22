@@ -268,6 +268,59 @@ public class AudioStreamControllerPipelineTests
     }
 
     [Fact]
+    public async Task UpdateTargetAsync_WhileStartingSlowDns_SupersedesAndStreamsToNewTargetInsteadOfPausing()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"lan-speaker-supersede-{Guid.NewGuid():N}");
+        string configPath = Path.Combine(tempDir, "config.json");
+
+        try
+        {
+            using var receiver = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            int port = ((IPEndPoint)receiver.Client.LocalEndPoint!).Port;
+
+            var store = new AppConfigStore(configPath);
+            store.Save(new AppConfig
+            {
+                // Existing target triggers slow .local DNS lookup while hadTarget == true.
+                TargetHost = $"nonexistent-lan-speaker-{Guid.NewGuid():N}.local",
+                TargetPort = VbanPacketizer.DefaultPort,
+                AutoStartStreaming = true
+            });
+
+            using var controller = new AudioStreamController(store);
+            var startingEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            controller.StatusChanged += status =>
+            {
+                if (status.State == StreamingState.Starting)
+                {
+                    startingEntered.TrySetResult();
+                }
+            };
+
+            Task initialStart = controller.StartAsync();
+            await Task.WhenAny(startingEntered.Task, Task.Delay(500));
+            Assert.Equal(StreamingState.Starting, controller.Status.State);
+
+            // Supersede the in-flight slow DNS lookup with a reachable local target.
+            await controller.UpdateTargetAsync(new TargetEndpoint("127.0.0.1", port));
+            await initialStart;
+
+            Assert.Equal(StreamingState.Streaming, controller.Status.State);
+            Assert.Equal($"127.0.0.1:{port}", controller.Status.ResolvedEndpoint);
+
+            await controller.PauseAsync();
+            Assert.Equal(StreamingState.Paused, controller.Status.State);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
     public async Task InitializeAsync_SurfacesInvalidNonEmptyTargetAndCorruptConfigWarnings()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"lan-speaker-init-{Guid.NewGuid():N}");

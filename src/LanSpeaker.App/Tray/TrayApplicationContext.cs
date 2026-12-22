@@ -447,10 +447,14 @@ internal sealed class TrayApplicationContext : ApplicationContext
             // via balloon notification and re-sync the UI to the controller's authoritative state.
             if (Volatile.Read(ref _disposed) == 0)
             {
+                string message = string.IsNullOrWhiteSpace(ex.Message)
+                    ? "An unexpected error occurred."
+                    : ex.Message;
+
                 _notifyIcon.ShowBalloonTip(
                     4000,
                     "lan-speaker",
-                    ex.Message,
+                    message,
                     ToolTipIcon.Error);
                 ApplyStatus(_controller.Status);
             }
