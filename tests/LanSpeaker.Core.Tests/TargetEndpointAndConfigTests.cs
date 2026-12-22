@@ -7,8 +7,8 @@ public class TargetEndpointAndConfigTests
     [Theory]
     [InlineData("192.168.1.42", 6980, "192.168.1.42", 6980)]
     [InlineData("  192.168.1.42:6981  ", 6980, "192.168.1.42", 6981)]
-    [InlineData("Cholos-iPhone.local", 6980, "Cholos-iPhone.local", 6980)]
-    [InlineData("iphone.local:7000", 6980, "iphone.local", 7000)]
+    [InlineData("My-Phone.local", 6980, "My-Phone.local", 6980)]
+    [InlineData("phone.local:7000", 6980, "phone.local", 7000)]
     [InlineData("127.0.0.1:1", 6980, "127.0.0.1", 1)]
     [InlineData("10.0.0.5:65535", 6980, "10.0.0.5", 65535)]
     public void TryParse_AcceptsValidUnicastTargets(string input, int defaultPort, string expectedHost, int expectedPort)
@@ -42,16 +42,16 @@ public class TargetEndpointAndConfigTests
     [InlineData("192.168.1.300")]
     [InlineData("999.999.999.999")]
     [InlineData("192.168.1.42.")]
-    [InlineData("My-iPhone.local.")]
-    [InlineData("my_iphone.local")]
-    [InlineData("-iphone.local")]
-    [InlineData("iphone-.local")]
+    [InlineData("My-Phone.local.")]
+    [InlineData("my_phone.local")]
+    [InlineData("-phone.local")]
+    [InlineData("phone-.local")]
     [InlineData("192.168.1.42:+6980")]
     [InlineData("192.168.1.42:06980")]
     [InlineData("192.168.1.42:0")]
     [InlineData("192.168.1.42:")]
     [InlineData("192.168.1.42:99999")]
-    [InlineData("my iphone.local")]
+    [InlineData("my phone.local")]
     public void TryParse_RejectsInvalidOrNonUnicastTargets(string input)
     {
         bool ok = TargetEndpoint.TryParse(input, VbanPacketizer.DefaultPort, out TargetEndpoint? endpoint, out string? error);

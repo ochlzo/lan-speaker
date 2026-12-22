@@ -3,7 +3,7 @@ using LanSpeaker.Core;
 namespace LanSpeaker.App.Tray;
 
 /// <summary>
-/// Minimal native dialog for entering and validating the target iPhone IPv4 address or .local hostname.
+/// Minimal native dialog for entering and validating the mobile phone's IPv4 address or .local hostname.
 /// </summary>
 internal sealed class TargetHostDialog : Form
 {
@@ -14,7 +14,7 @@ internal sealed class TargetHostDialog : Form
 
     public TargetHostDialog(string? currentTargetDisplay)
     {
-        Text = "Set iPhone IP / Hostname — lan-speaker";
+        Text = "Set Mobile Phone IP / Hostname — lan-speaker";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -25,7 +25,7 @@ internal sealed class TargetHostDialog : Form
 
         var instructionLabel = new Label
         {
-            Text = "Enter your iPhone's local IP shown in VBAN Receptor Lite (e.g. 192.168.1.42)\nor its .local hostname (e.g. My-iPhone.local). Default UDP port is 6980.",
+            Text = "Enter the IPv4 address shown in VBAN Receptor Lite\nor a hostname such as My-Phone.local. The default port is 6980.",
             Location = new Point(16, 14),
             Size = new Size(388, 38)
         };
@@ -42,7 +42,7 @@ internal sealed class TargetHostDialog : Form
         {
             ForeColor = Color.FromArgb(185, 28, 28),
             Location = new Point(16, 92),
-            Size = new Size(388, 34),
+            Size = new Size(388, 38),
             Text = string.Empty
         };
 

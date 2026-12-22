@@ -22,7 +22,7 @@ public sealed record AppConfig
         if (string.IsNullOrWhiteSpace(TargetHost))
         {
             endpoint = null;
-            error = "No iPhone IP or hostname configured yet.";
+            error = "No phone IP address or hostname configured yet.";
             return false;
         }
 

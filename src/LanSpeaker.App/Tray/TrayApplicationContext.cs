@@ -52,7 +52,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _statusItem = new ToolStripMenuItem("lan-speaker") { Enabled = false };
         _detailItem = new ToolStripMenuItem("") { Enabled = false, Visible = false };
         _toggleItem = new ToolStripMenuItem("Start Streaming", null, (_, _) => RunUiAsync(OnToggleClickedAsync));
-        _setTargetItem = new ToolStripMenuItem("Set iPhone IP / Hostname...", null, (_, _) => RunUiAsync(PromptForTargetAsync));
+        _setTargetItem = new ToolStripMenuItem("Set Mobile Phone IP / Hostname...", null, (_, _) => RunUiAsync(PromptForTargetAsync));
         _audioSourceMenu = new ToolStripMenuItem("Audio Source");
         _startupItem = new ToolStripMenuItem("Start with Windows", null, OnToggleStartupClicked)
         {
@@ -114,7 +114,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         if (string.IsNullOrWhiteSpace(_controller.Config.TargetHost))
         {
             string tipText = string.IsNullOrWhiteSpace(_controller.InitialConfigWarning)
-                ? "Enter your iPhone's IP from VBAN Receptor Lite to start streaming."
+                ? "Enter the IP address shown in VBAN Receptor Lite on your phone."
                 : _controller.InitialConfigWarning;
 
             _notifyIcon.ShowBalloonTip(

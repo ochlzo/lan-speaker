@@ -4,11 +4,11 @@
 
 ## Context
 
-lan-speaker sends Windows playback audio to one iPhone over local Wi-Fi. For video playback, the sound needs to stay close to the picture. For audio-only use, playback needs to continue when the phone locks. The first release should work with a free receiver that users can install from the App Store.
+lan-speaker sends Windows playback audio to one mobile phone over local Wi-Fi. For video playback, the sound needs to stay close to the picture. For audio-only use, continued playback with the screen locked is desirable. Users should be able to install a free receiver from their phone's app store.
 
 ## Decision
 
-Use **VBAN Receptor Lite** on the iPhone. Send a single VBAN audio stream directly to the phone over UDP. The user supplies an IPv4 address or a `.local` hostname. The default destination port is `6980`.
+Use [VBAN Receptor Lite](https://shop.vb-audio.com/en/ios-android/26-vban-receptor-lite.html) on iOS or Android. Send a single VBAN audio stream directly to the phone over UDP. Use the local IPv4 address displayed in the receiver, or a `.local` hostname if Windows can resolve it. The default destination port is `6980`.
 
 The [packetizer](../../src/LanSpeaker.Core/VbanPacketizer.cs) uses the following settings for receiver compatibility.
 
@@ -31,4 +31,4 @@ Each packet carries about 5.8 ms of audio (256 samples per channel at 44,100 sam
 
 The sender converts Windows playback audio to a fixed format even when the playback device uses a different sample rate. Changes to the stream name or format require a compatibility check with VBAN Receptor Lite.
 
-The phone must be reachable at the configured address and port. If its address changes, the user may need to update the destination. The receiver controls playback buffering, so users can trade lower delay for smoother playback on an unreliable network.
+The phone must be reachable at the configured address and port. If its address changes, the user may need to update the destination. The receiver controls playback buffering, so users can trade lower delay for smoother playback on an unreliable network. Verify playback with the screen locked on each target device. Matching the audio format alone cannot guarantee background playback.

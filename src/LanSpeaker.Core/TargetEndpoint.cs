@@ -5,7 +5,7 @@ using System.Net.Sockets;
 namespace LanSpeaker.Core;
 
 /// <summary>
-/// Validated unicast iPhone destination (IPv4 address or LAN/.local hostname + UDP port).
+/// Validated unicast mobile phone destination (IPv4 address or LAN/.local hostname + UDP port).
 /// </summary>
 public sealed record TargetEndpoint(string Host, int Port)
 {
@@ -28,14 +28,14 @@ public sealed record TargetEndpoint(string Host, int Port)
 
         if (string.IsNullOrWhiteSpace(rawInput))
         {
-            error = "Enter your iPhone's local IP address (shown in VBAN Receptor Lite) or its .local hostname.";
+            error = "Enter your phone's IPv4 address or hostname.";
             return false;
         }
 
         string trimmed = rawInput.Trim();
         if (trimmed.Contains("://", StringComparison.Ordinal) || trimmed.Contains('/') || trimmed.Contains('\\'))
         {
-            error = "Enter only a host or IP (for example 192.168.1.42 or My-iPhone.local), without http:// or paths.";
+            error = "Enter an address such as 192.168.1.42 or My-Phone.local without a URL or path.";
             return false;
         }
 
@@ -155,19 +155,19 @@ public sealed record TargetEndpoint(string Host, int Port)
         byte[] bytes = ip.GetAddressBytes();
         if (bytes[0] == 0)
         {
-            reason = $"{ip} is not a valid routable iPhone destination address (0.0.0.0/8 is reserved).";
+            reason = $"{ip} is reserved. Enter the IPv4 address shown on your phone.";
             return true;
         }
 
         if (bytes[0] == 255 && bytes[1] == 255 && bytes[2] == 255 && bytes[3] == 255)
         {
-            reason = "Broadcast (255.255.255.255) causes Wi-Fi stuttering on iOS. Enter your iPhone's unicast IP instead.";
+            reason = "255.255.255.255 is a broadcast address. Enter your phone's IPv4 address.";
             return true;
         }
 
         if (bytes[0] is >= 224 and <= 239)
         {
-            reason = "Multicast addresses cause Wi-Fi stuttering on iOS. Enter your iPhone's unicast IP instead.";
+            reason = "Multicast addresses are unsupported. Enter your phone's IPv4 address.";
             return true;
         }
 

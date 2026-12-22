@@ -331,7 +331,7 @@ public class AudioStreamControllerPipelineTests
         {
             var store = new AppConfigStore(configPath);
 
-            // Case 1: Invalid non-empty TargetHost in config.json must show Error, not "Paused — No iPhone IP set".
+            // Case 1: An invalid non-empty TargetHost in config.json must put the sender in the Error state.
             File.WriteAllText(configPath, """
                 {
                   "targetHost": "192.168.1.300",

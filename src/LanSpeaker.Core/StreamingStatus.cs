@@ -23,7 +23,7 @@ public sealed record StreamingStatus(
         new(
             StreamingState.Paused,
             string.IsNullOrWhiteSpace(targetDisplay)
-                ? "Paused — No iPhone IP set"
+                ? "Paused — No phone address set"
                 : $"Paused ({targetDisplay})");
 
     public static StreamingStatus Starting(string targetDisplay) =>

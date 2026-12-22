@@ -68,7 +68,7 @@ internal sealed class AudioStreamController : IDisposable
                 !cfg.TryGetTargetEndpoint(out _, out string? validationError))
             {
                 _wantsStreaming = false;
-                SetStatus(StreamingStatus.Error("Invalid iPhone target", validationError));
+                SetStatus(StreamingStatus.Error("Invalid phone address", validationError));
                 return;
             }
 
@@ -253,7 +253,7 @@ internal sealed class AudioStreamController : IDisposable
             _wantsStreaming = false;
             if (!string.IsNullOrWhiteSpace(validationError) && !string.IsNullOrWhiteSpace(cfg.TargetHost))
             {
-                SetStatus(StreamingStatus.Error("Invalid iPhone target", validationError));
+                SetStatus(StreamingStatus.Error("Invalid phone address", validationError));
             }
             else
             {

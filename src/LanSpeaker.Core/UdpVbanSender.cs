@@ -10,7 +10,7 @@ namespace LanSpeaker.Core;
 public sealed class UdpVbanSender : IDisposable
 {
     // Windows Winsock SIO_UDP_CONNRESET (0x9800000C = -1744830452): disables ICMP Port Unreachable
-    // reporting as WSAECONNRESET (10054) on UDP sockets when the iPhone receiver is closed/asleep.
+    // reporting as WSAECONNRESET (10054) on UDP sockets when the receiver app is closed or the phone is asleep.
     private const IOControlCode SioUdpConnReset = (IOControlCode)(-1744830452);
     private static readonly byte[] DisableConnResetOption = [0, 0, 0, 0];
 

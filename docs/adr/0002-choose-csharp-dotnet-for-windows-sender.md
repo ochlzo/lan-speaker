@@ -6,7 +6,7 @@
 
 The sender runs in the Windows 11 system tray. It needs to capture the audio playing through a selected device, follow changes to the default device when requested, and keep sending audio while the user interacts with the tray menu.
 
-The [VBAN stream](0001-stream-vban-udp-to-free-ios-receiver.md) carries about 5.8 ms of audio per packet. Windows can deliver captured audio in larger batches. Sending each batch immediately would make packets arrive in bursts.
+The [VBAN stream](0001-stream-vban-udp-to-mobile-phones.md) carries about 5.8 ms of audio per packet. Windows can deliver captured audio in larger batches. Sending each batch immediately would make packets arrive in bursts.
 
 ## Decision
 
