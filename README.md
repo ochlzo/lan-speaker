@@ -74,6 +74,14 @@ Look for the purple computer icon in the **Windows system tray** next to the clo
 
 For development, you can also run the app directly from source with `dotnet run --project src/LanSpeaker.App`.
 
+### Start automatically with Windows (optional)
+
+Launch the published `LanSpeaker.exe`, right-click its tray icon, and select **Start with Windows**. A checkmark means it's enabled. Select it again to turn it off.
+
+Windows launches lan-speaker when you sign in to your account. By default, the app starts streaming to your saved phone address. Open **VBAN Receptor Lite** on your phone to listen.
+
+Windows saves the path to `LanSpeaker.exe`. If you move the `publish` folder, launch the app from its new location and enable **Start with Windows** again.
+
 ## Set up your mobile phone
 
 1. Install **VBAN Receptor Lite** using the store link above. Connect your PC and phone to the same local network.
