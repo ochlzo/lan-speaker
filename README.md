@@ -4,7 +4,7 @@ Stream Windows 11 system audio over local Wi-Fi to your mobile phone. The Window
 
 **Download VBAN Receptor Lite** · [App Store (iOS)](https://apps.apple.com/us/app/vban-receptor-lite/id1220009303) · [Google Play (Android)](https://play.google.com/store/apps/details?id=vbaudio.vbanreceptorlite)
 
-## How it works (Phase 1)
+## How it works
 
 ```text
 Windows 11 System Audio (WASAPI Loopback)
