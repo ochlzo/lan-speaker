@@ -5,7 +5,7 @@ using NAudio.CoreAudioApi;
 namespace LanSpeaker.App.Audio;
 
 /// <summary>
-/// Single coordinator owning the audio capture pipeline, VBAN packetizer, UDP sender,
+/// Single coordinator owning the audio capture pipeline, paced VBAN sender, UDP sender,
 /// persisted config, and explicit StreamingStatus transitions.
 /// </summary>
 internal sealed class AudioStreamController : IDisposable
@@ -15,7 +15,6 @@ internal sealed class AudioStreamController : IDisposable
     private readonly object _startCancelLock = new();
     private readonly AppConfigStore _configStore;
     private readonly AudioDeviceService _deviceService;
-    private readonly VbanPacketizer _packetizer = new();
     private readonly UdpVbanSender _udpSender = new();
 
     private enum StartCancelReason
@@ -295,10 +294,8 @@ internal sealed class AudioStreamController : IDisposable
             captureDevice = _deviceService.ResolveCaptureDevice(cfg.AudioSourceMode, cfg.PinnedDeviceId);
 
             long sessionId = Interlocked.Increment(ref _sessionId);
-            _packetizer.ResetFrameCounter();
 
             pacer = new PacedVbanSenderLoop(
-                _packetizer,
                 _udpSender,
                 target.Port,
                 ex => OnPipelineFatalError(sessionId, ex, isDeviceError: false));

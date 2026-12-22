@@ -72,7 +72,7 @@ internal sealed class WasapiLoopbackPipeline : IDisposable
 
             _minInputBytes = Math.Max(captureFormat.BlockAlign * MinInputFramesPerRead, captureFormat.BlockAlign);
 
-            _stereoProvider = new StereoNormalizingSampleProvider(_inputBuffer.ToSampleProvider(), captureFormat);
+            _stereoProvider = new StereoNormalizingSampleProvider(_inputBuffer.ToSampleProvider());
             _outputProvider = CreateOutputProvider(_stereoProvider);
 
             silenceKeepAlive = TryCreateSilentKeepAlive(device, captureFormat);

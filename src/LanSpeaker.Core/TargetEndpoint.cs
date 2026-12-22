@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Net;
-using System.Net.NetworkInformation;
 using System.Net.Sockets;
 
 namespace LanSpeaker.Core;
@@ -178,12 +177,6 @@ public sealed record TargetEndpoint(string Host, int Port)
             return true;
         }
 
-        if (IsLocalSubnetDirectedBroadcast(bytes))
-        {
-            reason = $"Subnet broadcast ({ip}) causes Wi-Fi stuttering on iOS. Enter your iPhone's unicast IP instead.";
-            return true;
-        }
-
         reason = null;
         return false;
     }
@@ -274,62 +267,4 @@ public sealed record TargetEndpoint(string Host, int Port)
 
         return true;
     }
-
-    private static bool IsLocalSubnetDirectedBroadcast(byte[] targetBytes)
-    {
-        try
-        {
-            uint targetValue = ToUInt32BigEndian(targetBytes);
-            foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
-            {
-                if (nic.OperationalStatus != OperationalStatus.Up ||
-                    nic.NetworkInterfaceType == NetworkInterfaceType.Loopback)
-                {
-                    continue;
-                }
-
-                IPInterfaceProperties props;
-                try
-                {
-                    props = nic.GetIPProperties();
-                }
-                catch
-                {
-                    continue;
-                }
-
-                foreach (UnicastIPAddressInformation unicast in props.UnicastAddresses)
-                {
-                    if (unicast.Address.AddressFamily != AddressFamily.InterNetwork ||
-                        unicast.IPv4Mask is null)
-                    {
-                        continue;
-                    }
-
-                    uint maskValue = ToUInt32BigEndian(unicast.IPv4Mask.GetAddressBytes());
-                    // Only check normal subnets (skip /32 host routes and 0.0.0.0).
-                    if (maskValue is 0u or uint.MaxValue)
-                    {
-                        continue;
-                    }
-
-                    uint localValue = ToUInt32BigEndian(unicast.Address.GetAddressBytes());
-                    uint broadcastValue = localValue | ~maskValue;
-                    if (targetValue == broadcastValue)
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-        catch
-        {
-            // Best-effort local interface inspection.
-        }
-
-        return false;
-    }
-
-    private static uint ToUInt32BigEndian(byte[] bytes) =>
-        ((uint)bytes[0] << 24) | ((uint)bytes[1] << 16) | ((uint)bytes[2] << 8) | bytes[3];
 }

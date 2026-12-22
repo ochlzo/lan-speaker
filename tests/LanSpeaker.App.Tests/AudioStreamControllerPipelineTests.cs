@@ -30,7 +30,7 @@ public class AudioStreamControllerPipelineTests
         };
 
         int minInputBytes = captureFormat.BlockAlign * 64;
-        ISampleProvider stereoProvider = new StereoNormalizingSampleProvider(inputBuffer.ToSampleProvider(), captureFormat);
+        ISampleProvider stereoProvider = new StereoNormalizingSampleProvider(inputBuffer.ToSampleProvider());
         ISampleProvider outputProvider = WasapiLoopbackPipeline.CreateOutputProvider(stereoProvider);
 
         var chunker = new StereoFrameChunker(VbanPacketizer.InterleavedFloatCount);
@@ -396,16 +396,26 @@ public class AudioStreamControllerPipelineTests
             var store = new AppConfigStore(configPath);
             using var controller = new AudioStreamController(store);
             await controller.UpdateTargetAsync(new TargetEndpoint("127.0.0.1", port));
+            Assert.Equal(StreamingState.Streaming, controller.Status.State);
 
             var sw = Stopwatch.StartNew();
             var gapsMs = new List<double>();
             double? lastMs = null;
+            uint? previousFrame = null;
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             for (int i = 0; i < 60; i++)
             {
                 UdpReceiveResult result = await receiver.ReceiveAsync(cts.Token);
                 Assert.Equal(VbanPacketizer.PacketSize, result.Buffer.Length);
+
+                uint frame = BinaryPrimitives.ReadUInt32LittleEndian(result.Buffer.AsSpan(24, 4));
+                if (previousFrame.HasValue)
+                {
+                    Assert.Equal(previousFrame.Value + 1, frame);
+                }
+
+                previousFrame = frame;
 
                 double now = sw.Elapsed.TotalMilliseconds;
                 if (lastMs.HasValue)
@@ -419,9 +429,11 @@ public class AudioStreamControllerPipelineTests
             await controller.PauseAsync();
 
             double avgGap = gapsMs.Average();
+            int burstGaps = gapsMs.Count(g => g < 2.0);
             int largeGaps = gapsMs.Count(g => g > 15.0);
 
             Assert.InRange(avgGap, 4.5, 7.5);
+            Assert.True(burstGaps <= 3, $"Expected <= 3 burst gaps < 2.0 ms across 59 intervals, observed {burstGaps} (min={gapsMs.Min():F2} ms).");
             Assert.True(largeGaps <= 3, $"Expected <= 3 gaps > 15 ms across 59 intervals, observed {largeGaps} (max={gapsMs.Max():F2} ms).");
         }
         finally

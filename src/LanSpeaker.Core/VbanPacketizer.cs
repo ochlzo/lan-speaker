@@ -26,7 +26,7 @@ public sealed class VbanPacketizer
     public const byte FormatChannelsStereo = 0x01; // 2 - 1
     public const byte FormatDataTypeInt16Pcm = 0x01; // VBAN_DATATYPE_INT16 | VBAN_CODEC_PCM
 
-    // Single-threaded ownership: WritePacket and ResetFrameCounter are called from the capture/controller path.
+    // Single-threaded ownership: each PacedVbanSenderLoop owns a dedicated VbanPacketizer on its pacer thread.
     private readonly byte[] _staticHeaderPrefix = new byte[24];
     private uint _frameCounter;
 
