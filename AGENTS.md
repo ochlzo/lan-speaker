@@ -31,7 +31,15 @@ Keep each responsibility owned in one place:
 3. **`UdpAudioSender`** — Resolves IPv4 or `.local` mDNS hostname and sends unicast UDP packets to port `6980`, surfacing errors cleanly.
 4. **`TrayApp` + `AppConfig`** — Persisted target, audio source mode, and startup setting; owns the `Streaming | Paused | Error` state machine and tray shell.
 
-## Repository status & commands
+## Repository layout & commands
 
-- Currently a **design skeleton only** (no `.sln`/`.csproj` scaffolded yet).
-- Run `git` and `dotnet` commands inside `c:\Projects\side-projects\lan-speaker\`.
+- Solution: `LanSpeaker.slnx`
+  - `src/LanSpeaker.Core/` — pure `net10.0` VBAN packetizer, stereo frame chunker, target validation, config store, streaming status, and UDP sender.
+  - `src/LanSpeaker.App/` — `net10.0-windows` WinForms tray app (`LanSpeaker.exe`) using `NAudio.Wasapi` 3.4.0 (`WasapiRecorderBuilder` loopback + silent `WasapiPlayer` keep-alive + `MMDeviceNotificationClient`).
+  - `tests/LanSpeaker.Core.Tests/` — unit + loopback UDP tests for `LanSpeaker.Core`.
+  - `tests/LanSpeaker.App.Tests/` — stereo downmix tests + live Windows WASAPI loopback-to-UDP end-to-end tests.
+- Run commands inside `c:\Projects\side-projects\lan-speaker\`:
+  - Build: `dotnet build LanSpeaker.slnx`
+  - Test: `dotnet test LanSpeaker.slnx`
+  - Run tray app: `dotnet run --project src/LanSpeaker.App`
+  - Publish single-folder app: `dotnet publish src/LanSpeaker.App -c Release -o publish`

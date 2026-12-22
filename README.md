@@ -2,8 +2,6 @@
 
 Stream all Windows 11 system audio over local Wi-Fi to an iPhone 11 with near-zero latency — including when the iPhone screen is locked — at $0 cost.
 
-> **Status:** Design and repository skeleton initialized. Application implementation has not started yet.
-
 ## How it works (Phase 1)
 
 ```text
@@ -12,6 +10,29 @@ Windows 11 System Audio (WASAPI Loopback)
   -> Pack 28-byte VBAN header + 256 stereo samples (1,052 bytes / ~5.8 ms)
   -> Unicast UDP port 6980 (LAN Wi-Fi)
   -> iPhone 11 running free VBAN Receptor Lite (native locked-screen audio)
+```
+
+## Run on Windows 11
+
+```powershell
+dotnet run --project src/LanSpeaker.App
+```
+
+Or build a Release binary:
+
+```powershell
+dotnet build LanSpeaker.slnx -c Release
+```
+
+The app starts in your **Windows system tray** (green = streaming, gray = paused, red = error):
+- **Left-click** the tray icon to toggle **Start / Pause** (or set your iPhone IP on first launch).
+- **Right-click** to set your iPhone IP / `.local` hostname, switch between **Follow Windows Default** or a pinned playback device, or toggle **Start with Windows**.
+- Settings are saved at `%LocalAppData%\lan-speaker\config.json`.
+
+## Run Tests
+
+```powershell
+dotnet test LanSpeaker.slnx
 ```
 
 ## iPhone Setup (When Ready to Test)

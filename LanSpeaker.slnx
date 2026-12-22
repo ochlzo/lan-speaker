@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/LanSpeaker.App/LanSpeaker.App.csproj" />
+    <Project Path="src/LanSpeaker.Core/LanSpeaker.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/LanSpeaker.App.Tests/LanSpeaker.App.Tests.csproj" />
+    <Project Path="tests/LanSpeaker.Core.Tests/LanSpeaker.Core.Tests.csproj" />
+  </Folder>
+</Solution>
