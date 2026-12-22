@@ -53,5 +53,3 @@ dotnet test LanSpeaker.slnx
 
 - [AGENTS.md](AGENTS.md) — Project invariants, module boundaries, and agent instructions.
 - [GLOSSARY.md](GLOSSARY.md) — Shared domain terminology.
-- [docs/adr/0001-stream-vban-udp-to-free-ios-receiver.md](docs/adr/0001-stream-vban-udp-to-free-ios-receiver.md) — Why VBAN UDP + free VBAN Receptor Lite won over iOS Safari and Day-1 sideloading.
-- [docs/adr/0002-choose-csharp-dotnet-for-windows-sender.md](docs/adr/0002-choose-csharp-dotnet-for-windows-sender.md) — Why C# (.NET 10) won over Rust and Node.js.
